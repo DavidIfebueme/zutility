@@ -13,6 +13,7 @@ use axum::{
 use chrono::{Duration, Utc};
 use rand::{RngExt, distr::Alphanumeric};
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
 use sqlx::PgPool;
 use tokio::sync::RwLock;
 use uuid::Uuid;
@@ -463,14 +464,17 @@ async fn resolve_school_fee_settlement(
 
     let looked_up = details
         .settlement
-        .and_then(|settlement| settlement.to_ngn_whole().ok())
         .ok_or_else(|| ApiError::bad_request("could not read the amount on that RRR"))?;
 
-    if looked_up <= 0 {
+    if looked_up.currency() != CurrencyCode::Ngn {
+        return Err(ApiError::bad_request("that RRR is not in naira"));
+    }
+
+    if looked_up.amount() <= Decimal::ZERO {
         return Err(ApiError::bad_request("that RRR has no amount"));
     }
 
-    if looked_up > pricing::MAX_ORDER_AMOUNT_NGN {
+    if looked_up.amount() > Decimal::from(pricing::MAX_ORDER_AMOUNT_NGN) {
         return Err(ApiError::bad_request(format!(
             "school fees above {} naira are not supported",
             pricing::MAX_ORDER_AMOUNT_NGN
@@ -478,16 +482,16 @@ async fn resolve_school_fee_settlement(
     }
 
     if let Some(client_amount) = payload.amount_ngn
-        && client_amount != looked_up
+        && Decimal::from(client_amount) != looked_up.amount()
     {
         tracing::info!(
             client_amount,
-            looked_up_amount = looked_up,
+            looked_up_amount = %looked_up.amount(),
             "school fees amount taken from the RRR lookup"
         );
     }
 
-    Money::from_ngn_whole(looked_up).map_err(internal_err)
+    Ok(looked_up)
 }
 
 fn velocity_key(utility_type: &str, utility_slug: &str, service_ref: &str) -> String {
@@ -896,16 +900,11 @@ pub async fn validate_utility_reference(
         };
         match dispatcher.validate_reference(&utility_type, &request).await {
             Ok(response) => {
-                let amount_ngn = response
-                    .settlement
-                    .and_then(|settlement| settlement.to_ngn_whole().ok());
-                let display = display_money(
-                    &state,
-                    None,
-                    query.currency.as_deref(),
-                    amount_ngn.and_then(|amount| Money::from_ngn_whole(amount).ok()),
-                )
-                .await;
+                let settlement = response.settlement;
+                let amount_ngn =
+                    settlement.and_then(|settlement| settlement.amount().ceil().to_i64());
+                let display =
+                    display_money(&state, None, query.currency.as_deref(), settlement).await;
 
                 return Ok(Json(UtilityValidateResponse {
                     valid: response.is_valid,
@@ -1173,6 +1172,14 @@ fn remita_lookup_error(error: ProviderError) -> ApiError {
             tracing::error!(detail = %error.message, "remita lookup failed");
             ApiError::service_unavailable("School fees are temporarily unavailable.")
         }
+    }
+}
+
+fn decimal_from_json(value: &serde_json::Value) -> Option<Decimal> {
+    match value {
+        serde_json::Value::Number(number) => number.to_string().parse::<Decimal>().ok(),
+        serde_json::Value::String(text) => text.trim().parse::<Decimal>().ok(),
+        _ => None,
     }
 }
 
@@ -1638,16 +1645,18 @@ pub async fn webhook_remita(
             continue;
         }
 
-        if let Some(claimed_amount) = notification
-            .get("amount")
-            .and_then(serde_json::Value::as_f64)
-            .map(|amount| amount.round() as i64)
-            && claimed_amount != order.amount_ngn
+        let expected_amount = order
+            .settlement
+            .map(|settlement| settlement.amount())
+            .unwrap_or_else(|| Decimal::from(order.amount_ngn));
+
+        if let Some(claimed_amount) = notification.get("amount").and_then(decimal_from_json)
+            && claimed_amount != expected_amount
         {
             tracing::warn!(
                 order_id = %order.id,
-                claimed_amount,
-                expected_amount = order.amount_ngn,
+                claimed_amount = %claimed_amount,
+                expected_amount = %expected_amount,
                 "remita webhook amount does not match the order"
             );
             continue;

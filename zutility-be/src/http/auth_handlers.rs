@@ -831,14 +831,9 @@ pub async fn update_profile(
         ),
     };
 
-    db::update_user_profile(
-        &state.pool,
-        user.user_id,
-        display_name,
-        preferred_currency.as_deref(),
-    )
-    .await
-    .map_err(internal_err)?;
+    db::update_user_profile(&state.pool, user.user_id, display_name, preferred_currency)
+        .await
+        .map_err(internal_err)?;
 
     let db_user = db::find_user_by_id(&state.pool, user.user_id)
         .await

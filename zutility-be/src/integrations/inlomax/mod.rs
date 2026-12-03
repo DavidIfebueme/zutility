@@ -5,6 +5,8 @@ use async_trait::async_trait;
 use axum::http::HeaderMap;
 use chrono::{Datelike, Timelike, Utc};
 use reqwest::{Client, StatusCode};
+use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
@@ -324,10 +326,20 @@ fn slug_to_inlomax_service_id(slug: &str) -> Option<String> {
     }
 }
 
-fn parse_ngn_amount(val: &Value) -> Option<i64> {
-    val.as_str()
-        .and_then(|s| s.replace(',', "").parse::<f64>().ok())
-        .map(|f| f.round() as i64)
+fn parse_ngn_amount(value: &Value) -> Option<i64> {
+    let text = match value {
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.replace(',', "").trim().to_owned(),
+        _ => return None,
+    };
+    let amount = text.parse::<Decimal>().ok()?.normalize();
+
+    if amount.is_sign_negative() || amount.scale() > 0 {
+        tracing::warn!(amount = %text, "inlomax amount is not whole naira");
+        return None;
+    }
+
+    amount.to_i64()
 }
 
 fn slug_to_inlomax_network(slug: &str) -> Option<&'static str> {
@@ -753,6 +765,22 @@ impl UtilityProvider for InlomaxClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_whole_naira_amounts() {
+        assert_eq!(parse_ngn_amount(&json!("1,500.00")), Some(1500));
+        assert_eq!(parse_ngn_amount(&json!("1500")), Some(1500));
+        assert_eq!(parse_ngn_amount(&json!(1500)), Some(1500));
+        assert_eq!(parse_ngn_amount(&json!(" 750.0 ")), Some(750));
+    }
+
+    #[test]
+    fn rejects_fractional_and_negative_amounts() {
+        assert_eq!(parse_ngn_amount(&json!("1499.50")), None);
+        assert_eq!(parse_ngn_amount(&json!("-100")), None);
+        assert_eq!(parse_ngn_amount(&json!("not a number")), None);
+        assert_eq!(parse_ngn_amount(&json!(null)), None);
+    }
 
     #[test]
     fn slug_to_service_id_maps_correctly() {

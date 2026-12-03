@@ -178,6 +178,15 @@ mod tests {
     }
 
     #[test]
+    fn a_kobo_settlement_rounds_up_to_the_naira() {
+        let terms = nigerian_terms("range");
+        let settlement = Money::new(CurrencyCode::Ngn, Decimal::new(66125, 2)).expect("money");
+        let priced = price(&terms, settlement).expect("price");
+
+        assert_eq!(priced.amount_ngn, 662);
+    }
+
+    #[test]
     fn a_senegal_row_prices_retail_and_costs_wholesale() {
         let terms = senegalese_terms();
         let settlement = Money::new(CurrencyCode::Xof, Decimal::from(1000)).expect("money");
