@@ -4,13 +4,14 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use reqwest::Client;
+use rust_decimal::Decimal;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
     config::AppConfig,
-    domain::money::Money,
+    domain::money::{CurrencyCode, Money},
     integrations::utility_provider::{
         ProviderError, ProviderErrorKind, ProviderKind, ProviderTxnStatus, ProviderWebhookEvent,
         RequeryResponse, UtilityProvider, UtilityPurchaseRequest, UtilityPurchaseResponse,
@@ -38,8 +39,8 @@ pub struct RrrDetails {
     pub biller_name: String,
     pub product_name: Option<String>,
     pub customer_name: Option<String>,
-    pub amount_ngn: i64,
-    pub fee_ngn: i64,
+    pub amount: Money,
+    pub fee: Decimal,
     pub rrr: String,
     pub status: String,
     pub receipt_url: Option<String>,
@@ -151,13 +152,17 @@ impl RemitaCollectionsClient {
         &self,
         rrr: &str,
         payment_identifier: &str,
-        amount_ngn: i64,
+        amount: Decimal,
     ) -> Result<ProviderTxnStatus, ProviderError> {
         let url = format!("{}/biller/process", self.base_url);
+        let amount_value: Value =
+            serde_json::from_str(&amount.normalize().to_string()).map_err(|error| {
+                ProviderError::permanent(format!("remita amount is invalid: {error}"))
+            })?;
         let payload = json!({
             "rrr": rrr,
             "paymentIdentifier": payment_identifier,
-            "amount": amount_ngn,
+            "amount": amount_value,
         });
 
         let response = self
@@ -245,25 +250,23 @@ fn envelope_error(envelope: &RemitaEnvelope) -> ProviderError {
     let message = format!("remita {}: {}", envelope.status, envelope.message);
     match envelope.status.as_str() {
         "96" | "99" => ProviderError::transient(message),
-        "65" | "97" | "104" => ProviderError::new(ProviderErrorKind::Permanent, message),
+        "011" | "65" | "97" | "104" => ProviderError::new(ProviderErrorKind::Permanent, message),
         _ => ProviderError::new(ProviderErrorKind::InvalidResponse, message),
     }
 }
 
 fn parse_rrr_details(data: Value) -> Result<RrrDetails, ProviderError> {
-    let rrr = data
-        .get("rrr")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let amount_ngn = amount_from(&data, &["amountDue", "amount", "rrrAmount"]).unwrap_or(0);
-
-    if rrr.is_empty() || amount_ngn <= 0 {
-        return Err(ProviderError::new(
+    let rrr = string_field(&data, "rrr").ok_or_else(|| {
+        ProviderError::new(
             ProviderErrorKind::InvalidResponse,
-            "remita lookup missing rrr or amount",
-        ));
-    }
+            "remita lookup missing rrr",
+        )
+    })?;
+    let amount = lookup_total(&data)?;
+    let fee = ["chargeFee", "fee"]
+        .iter()
+        .find_map(|key| data.get(*key).and_then(decimal_from_value))
+        .unwrap_or(Decimal::ZERO);
 
     let status = string_field(&data, "status").ok_or_else(|| {
         ProviderError::new(
@@ -278,8 +281,8 @@ fn parse_rrr_details(data: Value) -> Result<RrrDetails, ProviderError> {
             .unwrap_or_else(|| String::from("Remita biller")),
         product_name: string_field(&data, "productName"),
         customer_name: string_field(&data, "payerName").or_else(|| string_field(&data, "name")),
-        amount_ngn,
-        fee_ngn: amount_from(&data, &["chargeFee", "fee"]).unwrap_or(0),
+        amount,
+        fee,
         rrr,
         status,
         receipt_url: data
@@ -307,13 +310,35 @@ fn parse_transaction(data: Value) -> Result<BillerTransaction, ProviderError> {
     })
 }
 
-fn amount_from(data: &Value, keys: &[&str]) -> Option<i64> {
-    for key in keys {
-        if let Some(value) = data.get(*key) {
-            return amount_from_value(Some(value));
+fn lookup_total(data: &Value) -> Result<Money, ProviderError> {
+    for key in ["amountDue", "amount"] {
+        let Some(value) = data.get(key) else {
+            continue;
+        };
+        let amount = decimal_from_value(value).ok_or_else(|| {
+            ProviderError::new(
+                ProviderErrorKind::InvalidResponse,
+                format!("remita lookup has an invalid {key}"),
+            )
+        })?;
+        let money = Money::new(CurrencyCode::Ngn, amount).map_err(|error| {
+            ProviderError::new(
+                ProviderErrorKind::InvalidResponse,
+                format!("remita lookup {key} is not valid naira: {error}"),
+            )
+        })?;
+        if money.amount() <= Decimal::ZERO {
+            return Err(ProviderError::new(
+                ProviderErrorKind::InvalidResponse,
+                "remita lookup amount is not positive",
+            ));
         }
+        return Ok(money);
     }
-    None
+    Err(ProviderError::new(
+        ProviderErrorKind::InvalidResponse,
+        "remita lookup missing amountDue or amount",
+    ))
 }
 
 fn string_field(data: &Value, key: &str) -> Option<String> {
@@ -324,23 +349,15 @@ fn string_field(data: &Value, key: &str) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-fn amount_from_value(value: Option<&Value>) -> Option<i64> {
-    match value {
-        Some(Value::Number(number)) => number.as_i64().or_else(|| {
-            number
-                .as_f64()
-                .filter(|amount| amount.fract() == 0.0)
-                .map(|amount| amount as i64)
-        }),
-        Some(Value::String(text)) => text.trim().parse::<i64>().ok().or_else(|| {
-            text.trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|amount| amount.fract() == 0.0)
-                .map(|amount| amount as i64)
-        }),
-        _ => None,
-    }
+fn decimal_from_value(value: &Value) -> Option<Decimal> {
+    let text = match value {
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.trim().to_owned(),
+        _ => return None,
+    };
+    text.parse::<Decimal>()
+        .ok()
+        .map(|amount| amount.normalize())
 }
 
 #[async_trait]
@@ -365,7 +382,7 @@ impl UtilityProvider for RemitaCollectionsClient {
         Ok(ValidateRefResponse {
             is_valid: details.is_payable(),
             customer_name: details.customer_name.clone(),
-            settlement: Money::from_ngn_whole(details.amount_ngn).ok(),
+            settlement: Some(details.amount),
             biller_name: Some(details.biller_name.clone()),
             product_name: details.product_name.clone(),
             reference: Some(details.rrr.clone()),
@@ -379,11 +396,7 @@ impl UtilityProvider for RemitaCollectionsClient {
     ) -> Result<UtilityPurchaseResponse, ProviderError> {
         let rrr = request.context.billers_code.clone();
         let payment_identifier = request.order_id.to_string();
-        let amount = request.settlement.to_ngn_whole().map_err(|error| {
-            ProviderError::permanent(format!(
-                "remita collections amount is not whole naira: {error}"
-            ))
-        })?;
+        let amount = request.settlement;
 
         let details = self.lookup_rrr(&rrr).await?;
         if !details.is_payable() {
@@ -392,18 +405,19 @@ impl UtilityProvider for RemitaCollectionsClient {
                 format!("RRR {rrr} is not payable ({})", details.status),
             ));
         }
-        if amount != details.amount_ngn {
+        if amount != details.amount {
             return Err(ProviderError::new(
                 ProviderErrorKind::Permanent,
                 format!(
-                    "RRR {rrr} is for {} naira but the order settles {amount} naira",
-                    details.amount_ngn
+                    "RRR {rrr} is for {} naira but the order settles {} naira",
+                    details.amount.amount(),
+                    amount.amount()
                 ),
             ));
         }
 
         let status = self
-            .process_rrr(&rrr, &payment_identifier, details.amount_ngn)
+            .process_rrr(&rrr, &payment_identifier, details.amount.amount())
             .await?;
 
         Ok(UtilityPurchaseResponse {
@@ -488,8 +502,8 @@ mod tests {
 
         assert_eq!(details.rrr, "141523991664");
         assert_eq!(details.biller_name, "NSITF");
-        assert_eq!(details.amount_ngn, 1000);
-        assert_eq!(details.fee_ngn, 0);
+        assert_eq!(details.amount.amount(), Decimal::from(1000));
+        assert_eq!(details.fee, Decimal::ZERO);
         assert_eq!(details.status, "pending");
         assert_eq!(
             details.receipt_url.as_deref(),
@@ -512,8 +526,8 @@ mod tests {
         });
         let details = parse_rrr_details(fixture).expect("details");
 
-        assert_eq!(details.amount_ngn, 7500);
-        assert_eq!(details.fee_ngn, 100);
+        assert_eq!(details.amount.amount(), Decimal::from(7500));
+        assert_eq!(details.fee, Decimal::from(100));
         assert_eq!(details.customer_name.as_deref(), Some("Test Payer"));
     }
 
@@ -564,11 +578,55 @@ mod tests {
     }
 
     #[test]
-    fn rejects_fractional_amount() {
+    fn accepts_a_kobo_total() {
         let mut fixture = lookup_fixture();
-        fixture["amount"] = json!(1000.5);
+        fixture["amount"] = json!(661.25);
+        fixture["fee"] = json!(161.25);
+        fixture["rrrAmount"] = json!(500);
+
+        let details = parse_rrr_details(fixture).expect("details");
+
+        assert_eq!(details.amount.amount(), Decimal::new(66125, 2));
+        assert_eq!(details.fee, Decimal::new(16125, 2));
+    }
+
+    #[test]
+    fn rejects_a_sub_kobo_total() {
+        let mut fixture = lookup_fixture();
+        fixture["amount"] = json!(661.255);
 
         assert!(parse_rrr_details(fixture).is_err());
+    }
+
+    #[test]
+    fn does_not_fall_back_to_the_face_value() {
+        let mut fixture = lookup_fixture();
+        fixture["amount"] = json!("not a number");
+        fixture["rrrAmount"] = json!(500);
+
+        assert!(parse_rrr_details(fixture).is_err());
+    }
+
+    #[test]
+    fn rejects_a_lookup_without_a_total() {
+        let mut fixture = lookup_fixture();
+        if let Some(object) = fixture.as_object_mut() {
+            object.remove("amount");
+        }
+        fixture["rrrAmount"] = json!(500);
+
+        assert!(parse_rrr_details(fixture).is_err());
+    }
+
+    #[test]
+    fn invalid_rrr_is_a_permanent_error() {
+        let envelope = RemitaEnvelope {
+            status: String::from("011"),
+            message: String::from("Invalid RRR"),
+            data: None,
+        };
+
+        assert_eq!(envelope_error(&envelope).kind, ProviderErrorKind::Permanent);
     }
 
     fn query_fixture() -> Value {
