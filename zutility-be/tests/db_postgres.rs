@@ -290,5 +290,16 @@ async fn provider_reference_overwrites_the_dispatch_id() -> Result<(), anyhow::E
     assert!(complete_order(&pool, order_id, Some("token"), Some("INL|PROVIDER")).await?);
     assert!(!complete_order(&pool, order_id, Some("token"), Some("INL|PROVIDER")).await?);
 
+    let completions = sqlx::query_as::<_, (Option<String>, Option<String>)>(
+        "SELECT old_status, new_status FROM audit_log
+         WHERE order_id = $1 AND event = 'order_completed'",
+    )
+    .bind(order_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(completions.len(), 1);
+    assert_eq!(completions[0].0.as_deref(), Some("utility_dispatching"));
+    assert_eq!(completions[0].1.as_deref(), Some("completed"));
+
     Ok(())
 }
