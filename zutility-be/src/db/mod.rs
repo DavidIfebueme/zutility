@@ -664,21 +664,58 @@ pub async fn complete_order(
     delivery_token: Option<&str>,
     vtpass_request_id: Option<&str>,
 ) -> Result<bool> {
-    let result = sqlx::query(
+    let mut tx = begin_tx(pool).await?;
+
+    let current = sqlx::query(
+        "SELECT status, vtpass_request_id FROM orders
+         WHERE id = $1 AND status IN ('utility_dispatching', 'failed', 'flagged_for_review')
+         FOR UPDATE",
+    )
+    .bind(order_id)
+    .fetch_optional(tx.as_mut())
+    .await?;
+
+    let Some(current) = current else {
+        tx.commit().await?;
+        return Ok(false);
+    };
+
+    let from_status: String = current.try_get("status")?;
+    let reference: Option<String> = current.try_get("vtpass_request_id")?;
+
+    let rows_affected = sqlx::query(
         "UPDATE orders
          SET status = 'completed',
              completed_at = now(),
              delivery_token = COALESCE($2, delivery_token),
              vtpass_request_id = COALESCE($3, vtpass_request_id)
-         WHERE id = $1 AND status IN ('utility_dispatching', 'failed', 'flagged_for_review')",
+         WHERE id = $1 AND status = $4",
     )
     .bind(order_id)
     .bind(delivery_token)
     .bind(vtpass_request_id)
-    .execute(pool)
-    .await?;
+    .bind(&from_status)
+    .execute(tx.as_mut())
+    .await?
+    .rows_affected();
 
-    Ok(result.rows_affected() > 0)
+    if rows_affected > 0 {
+        sqlx::query(
+            "INSERT INTO audit_log (order_id, event, old_status, new_status, detail)
+             VALUES ($1, 'order_completed', $2, 'completed', $3)",
+        )
+        .bind(order_id)
+        .bind(&from_status)
+        .bind(serde_json::json!({
+            "reference": reference.or_else(|| vtpass_request_id.map(str::to_owned)),
+            "has_delivery_token": delivery_token.is_some(),
+        }))
+        .execute(tx.as_mut())
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok(rows_affected > 0)
 }
 
 pub async fn fail_order(pool: &PgPool, order_id: Uuid) -> Result<bool> {
@@ -823,8 +860,7 @@ pub async fn mark_order_reversed(
     failure_code: Option<&str>,
 ) -> Result<bool> {
     let mut tx = begin_tx(pool).await?;
-    let reversed =
-        mark_order_reversed_tx(&mut tx, order_id, provider_status, failure_code).await?;
+    let reversed = mark_order_reversed_tx(&mut tx, order_id, provider_status, failure_code).await?;
     tx.commit().await?;
     Ok(reversed)
 }
@@ -927,23 +963,59 @@ pub async fn complete_flagged_school_fee_order(
     delivery_token: Option<&str>,
     provider_request_id: Option<&str>,
 ) -> Result<bool> {
+    let mut tx = begin_tx(pool).await?;
+
+    let current = sqlx::query(
+        "SELECT status, vtpass_request_id FROM orders
+         WHERE id = $1
+           AND status = 'flagged_for_review'
+           AND utility_type = 'school_fees'
+         FOR UPDATE",
+    )
+    .bind(order_id)
+    .fetch_optional(tx.as_mut())
+    .await?;
+
+    let Some(current) = current else {
+        tx.commit().await?;
+        return Ok(false);
+    };
+
+    let from_status: String = current.try_get("status")?;
+    let reference: Option<String> = current.try_get("vtpass_request_id")?;
+
     let rows_affected = sqlx::query(
         "UPDATE orders
          SET status = 'completed',
              delivery_token = COALESCE($2, delivery_token),
              vtpass_request_id = COALESCE($3, vtpass_request_id),
              completed_at = now()
-         WHERE id = $1
-           AND status = 'flagged_for_review'
-           AND utility_type = 'school_fees'",
+         WHERE id = $1 AND status = $4",
     )
     .bind(order_id)
     .bind(delivery_token)
     .bind(provider_request_id)
-    .execute(pool)
+    .bind(&from_status)
+    .execute(tx.as_mut())
     .await?
     .rows_affected();
 
+    if rows_affected > 0 {
+        sqlx::query(
+            "INSERT INTO audit_log (order_id, event, old_status, new_status, detail)
+             VALUES ($1, 'order_completed', $2, 'completed', $3)",
+        )
+        .bind(order_id)
+        .bind(&from_status)
+        .bind(serde_json::json!({
+            "reference": reference.or_else(|| provider_request_id.map(str::to_owned)),
+            "has_delivery_token": delivery_token.is_some(),
+        }))
+        .execute(tx.as_mut())
+        .await?;
+    }
+
+    tx.commit().await?;
     Ok(rows_affected > 0)
 }
 
