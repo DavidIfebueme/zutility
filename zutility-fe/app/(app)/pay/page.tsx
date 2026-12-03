@@ -262,11 +262,16 @@ export default function PayPage() {
   })
 
   const selection = resolveAmount(product, variationCode, amountInput)
+  const schoolFeeAmount =
+    isSchoolFees && validated?.valid && validated.amount_ngn
+      ? String(validated.amount_ngn)
+      : null
+  const effectiveAmount = isSchoolFees ? schoolFeeAmount : selection.amount
 
   const zecNgn = rate ? parseFloat(rate.zec_ngn) : 0
   const estimatedZec =
-    product && selection.amount && product.currency === "NGN" && zecNgn > 0
-      ? (Number(selection.amount) / zecNgn).toFixed(8)
+    product && effectiveAmount && product.currency === "NGN" && zecNgn > 0
+      ? (Number(effectiveAmount) / zecNgn).toFixed(8)
       : null
 
   const refWarning = product ? networkWarning(primaryReference, product.slug) : null
@@ -288,6 +293,7 @@ export default function PayPage() {
         toast.error(isSchoolFees ? "That RRR is not payable" : "That account did not validate")
         return
       }
+      setAmountError(null)
       if (result.amount_ngn) {
         setAmountInput(String(result.amount_ngn))
       }
@@ -313,14 +319,11 @@ export default function PayPage() {
     }
 
     const selection = resolveAmount(product, variationCode, amountInput)
-    if (selection.error || !selection.amount) {
-      setAmountError(selection.error)
-      toast.error(selection.error ?? "Enter an amount")
-      return
-    }
+    const amount = isSchoolFees ? schoolFeeAmount : selection.amount
 
-    if (isSchoolFees && !validated?.valid) {
-      toast.error("Look up the RRR first")
+    if (!amount) {
+      setAmountError(selection.error)
+      toast.error(isSchoolFees ? "Look up the RRR first" : (selection.error ?? "Enter an amount"))
       return
     }
 
@@ -392,7 +395,7 @@ export default function PayPage() {
         product_id: product.id,
         country_iso2: country.iso2,
         variation_code: variationCode ?? undefined,
-        settlement: { currency: product.currency, amount: selection.amount },
+        settlement: { currency: product.currency, amount },
         inputs: trimmedInputs,
       })
 
@@ -415,7 +418,7 @@ export default function PayPage() {
 
   const canSubmit =
     Boolean(product) &&
-    Boolean(selection.amount) &&
+    Boolean(effectiveAmount) &&
     (!isSchoolFees || Boolean(validated?.valid))
 
   return (
@@ -823,8 +826,8 @@ export default function PayPage() {
               <div className="flex items-baseline justify-between gap-3">
                 <span className="text-[13px] text-muted">Amount</span>
                 <span className="num text-[13px] text-ink">
-                  {product && selection.amount
-                    ? formatMoney(selection.amount, product.currency)
+                  {product && effectiveAmount
+                    ? formatMoney(effectiveAmount, product.currency)
                     : "---"}
                 </span>
               </div>
