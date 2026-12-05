@@ -181,6 +181,16 @@ impl VtpassClient {
         )
     }
 
+    pub fn from_webhook_config(config: &AppConfig) -> Result<Self> {
+        Self::new(
+            String::new(),
+            SecretString::from(String::new()),
+            SecretString::from(String::new()),
+            config.signing_service_hmac_secret.clone(),
+            Duration::from_secs(1),
+        )
+    }
+
     pub fn with_retry_policy(mut self, retry_policy: RetryPolicy) -> Self {
         self.retry_policy = retry_policy;
         self

@@ -240,6 +240,37 @@ impl MetricsRegistry {
             .and_then(|map| map.get(&address_type.to_ascii_lowercase()).copied())
     }
 
+    pub async fn render_provider_metrics(&self) -> String {
+        let provider_errors = self
+            .provider_error_count
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let provider_latency_total = self
+            .provider_latency_total_ms
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let provider_latency_samples = self
+            .provider_latency_samples
+            .load(std::sync::atomic::Ordering::Relaxed);
+
+        let mut output = String::new();
+        output.push_str(&format!("provider_errors_total {provider_errors}\n"));
+        if let Ok(by_provider) = self.provider_errors_by_provider.read() {
+            let mut entries: Vec<(&String, &u64)> = by_provider.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
+            for (provider, count) in entries {
+                output.push_str(&format!(
+                    "provider_errors_total{{provider=\"{provider}\"}} {count}\n"
+                ));
+            }
+        }
+        output.push_str(&format!(
+            "provider_latency_total_ms {provider_latency_total}\n"
+        ));
+        output.push_str(&format!(
+            "provider_latency_samples_total {provider_latency_samples}\n"
+        ));
+        output
+    }
+
     pub async fn render_prometheus(&self) -> String {
         let transitions = self.state_transitions.read().ok();
         let pools = self.address_pool_depth.read().ok();
