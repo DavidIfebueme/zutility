@@ -275,6 +275,42 @@ impl DtoneClient {
         )
     }
 
+    pub fn from_webhook_config(config: &AppConfig) -> Result<Self> {
+        if config.dtone_api_key.is_none() || config.dtone_api_secret.is_none() {
+            return Err(anyhow::anyhow!(
+                "DTONE_API_KEY and DTONE_API_SECRET are required"
+            ));
+        }
+        let callback_url = config
+            .dtone_callback_url
+            .clone()
+            .context("DTONE_CALLBACK_URL is required when DTONE_API_KEY is set")?;
+        let callback_user = config
+            .dtone_callback_user
+            .clone()
+            .filter(|_| config.dtone_api_key.is_some())
+            .context("DTONE_CALLBACK_USER is required when DTONE_API_KEY is set")?;
+        let callback_pass = config
+            .dtone_callback_pass
+            .clone()
+            .filter(|_| config.dtone_api_key.is_some())
+            .context("DTONE_CALLBACK_PASS is required when DTONE_API_KEY is set")?;
+        let callback_ips = parse_callback_ips(config.dtone_callback_ips.as_deref())?;
+
+        Self::new(
+            DtoneSettings {
+                base_url: String::new(),
+                api_key: SecretString::from(String::new()),
+                api_secret: SecretString::from(String::new()),
+                callback_url,
+                callback_user,
+                callback_pass,
+                callback_ips,
+            },
+            DEFAULT_TIMEOUT,
+        )
+    }
+
     pub fn callback_ips(&self) -> &[IpAddr] {
         &self.callback_ips
     }
