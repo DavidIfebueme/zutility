@@ -25,7 +25,16 @@ pub async fn bind(socket_path: &Path) -> io::Result<UnixListener> {
         tokio::fs::create_dir_all(parent).await?;
     }
 
-    UnixListener::bind(socket_path)
+    let listener = UnixListener::bind(socket_path)?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let permissions = std::fs::Permissions::from_mode(0o660);
+        tokio::fs::set_permissions(socket_path, permissions).await?;
+    }
+
+    Ok(listener)
 }
 
 pub async fn serve(listener: UnixListener, dispatcher: ProviderDispatcher) {
