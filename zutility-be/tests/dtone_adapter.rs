@@ -485,6 +485,10 @@ fn base_config(base_url: &str, callback_ips: &str) -> AppConfig {
         dispatch_seal_public_key_file: None,
         dispatch_attest_public_key_file: None,
         dispatch_key_ttl_days: 90,
+        secrets_kek_file: None,
+        secrets_hmac_key_file: None,
+        secrets_backfill: false,
+        secrets_retention_days: 30,
         zcash_rpc_mode: ZcashRpcMode::Unix,
         zcash_rpc_socket_path: String::from("/var/run/zcashd/zcashd.sock"),
         zcash_rpc_url: String::from("http://127.0.0.1:18232"),
@@ -679,11 +683,14 @@ async fn seed_dispatching_order(pool: &PgPool) -> Uuid {
     let mut tx = db::begin_tx(pool).await.expect("begin tx");
     let (order_id, _address) = db::insert_order_with_claimed_address(
         &mut tx,
+        Uuid::new_v4(),
         &CreateOrderInput {
             access_token_hash: String::from("token-hash"),
             utility_type: String::from("electricity"),
             utility_slug: String::from("woyofal-senegal"),
             service_ref: String::from(ACCOUNT_NUMBER),
+            service_ref_secret: None,
+            service_ref_hmac: None,
             amount_ngn: 1000,
             country_iso2: String::from("NG"),
             product_id: None,
@@ -691,6 +698,7 @@ async fn seed_dispatching_order(pool: &PgPool) -> Uuid {
                 .expect("naira settlement"),
             cost_amount: Decimal::from(1000),
             inputs: std::collections::BTreeMap::new(),
+            inputs_secret: None,
             fulfilment_kind: None,
             address_type: String::from("shielded"),
             zec_amount: Decimal::new(1, 0),
