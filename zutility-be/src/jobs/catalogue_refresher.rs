@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
 
 use anyhow::Result;
 use chrono::Utc;
@@ -6,19 +6,16 @@ use rust_decimal::Decimal;
 use serde_json::Value;
 use sqlx::PgPool;
 
-use crate::{
-    db,
-    integrations::dtone::{DtoneClient, PROVIDER_NAME},
-};
+use crate::{db, dispatch::client::DispatchClient, integrations::dtone::PROVIDER_NAME};
 
 pub const DTONE_CATALOGUE_SERVICE_ID: u32 = 3;
 
 pub struct CatalogueRefresher {
-    client: Arc<DtoneClient>,
+    client: DispatchClient,
 }
 
 impl CatalogueRefresher {
-    pub fn new(client: Arc<DtoneClient>) -> Self {
+    pub fn new(client: DispatchClient) -> Self {
         Self { client }
     }
 
@@ -39,7 +36,7 @@ impl CatalogueRefresher {
         for (country_iso2, country_iso3) in countries {
             let fetched = match self
                 .client
-                .products(&country_iso3, DTONE_CATALOGUE_SERVICE_ID)
+                .dtone_products(&country_iso3, DTONE_CATALOGUE_SERVICE_ID)
                 .await
             {
                 Ok(products) => products,

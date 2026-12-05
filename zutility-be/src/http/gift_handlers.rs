@@ -68,7 +68,7 @@ async fn validate_service_ref(
     label: &str,
     strict: bool,
 ) -> Result<Option<String>, ApiError> {
-    let Some(dispatcher) = state.provider_dispatcher.as_ref() else {
+    let Some(client) = state.dispatch_client.as_ref() else {
         return Ok(None);
     };
 
@@ -78,7 +78,7 @@ async fn validate_service_ref(
         meter_type: None,
     };
 
-    match dispatcher.validate_reference(utility_type, &request).await {
+    match client.validate_reference(utility_type, &request).await {
         Ok(response) if !response.is_valid => Err(ApiError::bad_request(format!(
             "the {label} account did not validate"
         ))),

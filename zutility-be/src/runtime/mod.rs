@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::{
     config::AppConfig,
     db,
+    dispatch::client::DispatchClient,
     domain::{
         gift::{GiftStatus, HeldGiftOutcome, held_gift_outcome},
         order::{OrderStatus, OrderStatusTransition, ThresholdPolicy},
@@ -18,13 +19,12 @@ use crate::{
     http::handlers::HttpState,
     integrations::{
         dtone::PROVIDER_NAME as DTONE_PROVIDER_NAME,
-        provider_dispatcher::ProviderDispatcher,
+        provider_dispatcher::warn_unconfigured_providers,
         rates::RateOracle,
-        remita::RemitaClient,
         utility_provider::{
-            ProviderContext, ProviderErrorKind, ProviderTxnStatus, UtilityPurchaseRequest,
+            ProviderContext, ProviderErrorKind, ProviderKind, ProviderTxnStatus,
+            UtilityPurchaseRequest,
         },
-        vtpass::VtpassClient,
         zcash::{ReceivedNote, group_notes_by_address},
     },
     jobs::{
@@ -41,7 +41,7 @@ pub fn start_background_workers(state: HttpState, config: AppConfig, pool: PgPoo
     start_http_heartbeat(&state);
     start_rate_refresher(state.clone(), config.clone(), pool.clone());
     start_catalogue_refresher(state.clone(), config.clone(), pool.clone());
-    start_order_orchestrator(state.clone(), config.clone(), pool.clone());
+    start_order_orchestrator(state.clone(), pool.clone());
     start_address_pool_refill(state, config, pool);
 }
 
@@ -84,15 +84,26 @@ fn start_rate_refresher(state: HttpState, config: AppConfig, pool: PgPool) {
 fn start_catalogue_refresher(state: HttpState, config: AppConfig, pool: PgPool) {
     let jobs = state.observability.jobs();
     tokio::spawn(async move {
-        let client = match crate::integrations::dtone::DtoneClient::from_config(&config) {
-            Ok(client) => client,
-            Err(error) => {
-                tracing::info!(error = %error, "no dtone client — catalogue refresher disabled");
-                return;
-            }
+        let Some(client) = state.dispatch_client.clone() else {
+            tracing::info!("no dispatch client — catalogue refresher disabled");
+            return;
         };
 
-        let refresher = CatalogueRefresher::new(std::sync::Arc::new(client));
+        match client.configured_providers().await {
+            Ok(providers)
+                if providers
+                    .iter()
+                    .any(|provider| provider == DTONE_PROVIDER_NAME) => {}
+            Ok(_) => {
+                tracing::info!("dtone is not configured — catalogue refresher disabled");
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "could not read provider configuration — starting catalogue refresher anyway");
+            }
+        }
+
+        let refresher = CatalogueRefresher::new(client);
         let seconds = config.catalogue_refresh_seconds.max(60);
         let mut ticker = interval(Duration::from_secs(seconds));
 
@@ -112,70 +123,21 @@ fn start_catalogue_refresher(state: HttpState, config: AppConfig, pool: PgPool) 
     });
 }
 
-fn start_order_orchestrator(state: HttpState, config: AppConfig, pool: PgPool) {
+fn start_order_orchestrator(state: HttpState, pool: PgPool) {
     let jobs = state.observability.jobs();
     tokio::spawn(async move {
-        let vtpass = match VtpassClient::from_config(&config) {
-            Ok(client) => client,
-            Err(error) => {
-                tracing::error!(error = %error, "failed to initialize vtpass client");
-                return;
-            }
+        let Some(dispatcher) = state.dispatch_client.clone() else {
+            tracing::error!("no dispatch client — order orchestrator disabled");
+            return;
         };
-
-        let remita = match RemitaClient::from_config(&config) {
-            Ok(client) => {
-                tracing::info!("remita client initialized successfully");
-                Some(client)
-            }
-            Err(error) => {
-                tracing::warn!(error = %error, "remita client not configured — school fees and electricity fallback will be unavailable");
-                None
-            }
-        };
-
-        let inlomax = match crate::integrations::inlomax::InlomaxClient::from_config(&config) {
-            Ok(client) => {
-                tracing::info!("inlomax client initialized successfully");
-                Some(client)
-            }
-            Err(error) => {
-                tracing::warn!(error = %error, "inlomax client not configured — airtime/data/cable/electricity/education will use vtpass fallback");
-                None
-            }
-        };
-
-        let remita_collections =
-            match crate::integrations::remita_collections::RemitaCollectionsClient::from_config(
-                &config,
-            ) {
-                Ok(client) => {
-                    tracing::info!("remita collections client initialized successfully");
-                    Some(client)
-                }
-                Err(error) => {
-                    tracing::warn!(error = %error, "remita collections client not configured — school fees will be unavailable");
-                    None
-                }
-            };
-
-        let dtone = match crate::integrations::dtone::DtoneClient::from_config(&config) {
-            Ok(client) => {
-                tracing::info!("dtone client initialized successfully");
-                Some(client)
-            }
-            Err(error) => {
-                tracing::warn!(error = %error, "dtone client not configured — multi-country utilities will be unavailable");
-                None
-            }
-        };
-
-        let dispatcher =
-            ProviderDispatcher::new(vtpass, remita, remita_collections, inlomax, dtone)
-                .with_metrics(state.observability.metrics());
 
         match db::list_configured_product_providers(&pool).await {
-            Ok(rows) => dispatcher.warn_unconfigured_providers(&rows),
+            Ok(rows) => match dispatcher.configured_providers().await {
+                Ok(providers) => warn_unconfigured_providers(&rows, &providers),
+                Err(error) => {
+                    tracing::warn!(error = %error, "could not read provider configuration from the gateway");
+                }
+            },
             Err(error) => {
                 tracing::warn!(error = %error, "could not check product provider configuration");
             }
@@ -296,7 +258,7 @@ fn expiry_transition(
 
 async fn process_order(
     state: &HttpState,
-    dispatcher: &ProviderDispatcher,
+    dispatcher: &DispatchClient,
     pool: &PgPool,
     order: &db::OrderRow,
     payments: &HashMap<String, Vec<ReceivedNote>>,
@@ -838,7 +800,7 @@ fn request_id_for(order: &db::OrderRow, provider_name: &str) -> String {
 
 async fn dispatch_utility(
     state: &HttpState,
-    dispatcher: &ProviderDispatcher,
+    dispatcher: &DispatchClient,
     pool: &PgPool,
     order: &db::OrderRow,
 ) -> Result<()> {
@@ -846,9 +808,16 @@ async fn dispatch_utility(
 
     let provider_name = match &product {
         Some(product) => product.provider.clone(),
-        None => order.provider.clone().unwrap_or_else(|| {
-            format!("{:?}", dispatcher.provider_kind_for(&order.utility_type)).to_lowercase()
-        }),
+        None => match &order.provider {
+            Some(provider) => provider.clone(),
+            None => {
+                let kind = dispatcher
+                    .provider_kind_for(&order.utility_type)
+                    .await
+                    .unwrap_or(ProviderKind::Vtpass);
+                format!("{kind:?}").to_lowercase()
+            }
+        },
     };
 
     let request_id = request_id_for(order, &provider_name);
@@ -984,16 +953,23 @@ async fn dispatch_utility(
 
 async fn requery_utility_dispatch(
     state: &HttpState,
-    dispatcher: &ProviderDispatcher,
+    dispatcher: &DispatchClient,
     pool: &PgPool,
     order: &db::OrderRow,
 ) -> Result<()> {
     let (product, _variation) = load_order_product(pool, order).await?;
     let provider_name = match &product {
         Some(product) => product.provider.clone(),
-        None => order.provider.clone().unwrap_or_else(|| {
-            format!("{:?}", dispatcher.provider_kind_for(&order.utility_type)).to_lowercase()
-        }),
+        None => match &order.provider {
+            Some(provider) => provider.clone(),
+            None => {
+                let kind = dispatcher
+                    .provider_kind_for(&order.utility_type)
+                    .await
+                    .unwrap_or(ProviderKind::Vtpass);
+                format!("{kind:?}").to_lowercase()
+            }
+        },
     };
 
     let fallback_ref = order.id.to_string();
@@ -1050,8 +1026,7 @@ async fn requery_utility_dispatch(
                 );
             }
         } else if provider_name != DTONE_PROVIDER_NAME
-            && Utc::now() - started_at
-                > chrono::Duration::hours(DTONE_RESOLUTION_TIMEOUT_HOURS)
+            && Utc::now() - started_at > chrono::Duration::hours(DTONE_RESOLUTION_TIMEOUT_HOURS)
         {
             let failed = db::update_order_status_cas(
                 pool,

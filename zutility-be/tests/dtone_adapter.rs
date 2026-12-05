@@ -26,12 +26,14 @@ use uuid::Uuid;
 use zutility_be::{
     config::{AppConfig, AppEnv, ZcashBackend, ZcashNetwork, ZcashRpcMode},
     db::{self, CreateOrderInput},
+    dispatch::server,
     domain::money::Money,
     http,
     integrations::{
         dtone::{
             DtoneClient, DtoneSettings, EXTERNAL_ID_ALREADY_USED, PROVIDER_NAME, map_status_class,
         },
+        provider_dispatcher::ProviderDispatcher,
         utility_provider::{ProviderTxnStatus, UtilityProvider, UtilityPurchaseRequest},
     },
 };
@@ -475,6 +477,7 @@ fn base_config(base_url: &str, callback_ips: &str) -> AppConfig {
         dtone_callback_ips: Some(callback_ips.to_owned()),
         catalogue_max_age_minutes: 1440,
         catalogue_refresh_seconds: 3600,
+        dispatch_socket: format!("/tmp/zutility-dispatch-{}.sock", std::process::id()),
         zcash_rpc_mode: ZcashRpcMode::Unix,
         zcash_rpc_socket_path: String::from("/var/run/zcashd/zcashd.sock"),
         zcash_rpc_url: String::from("http://127.0.0.1:18232"),
@@ -510,9 +513,17 @@ fn base_config(base_url: &str, callback_ips: &str) -> AppConfig {
     }
 }
 
-fn callback_router(config: &AppConfig, pool: PgPool, peer: &str) -> Router {
+async fn callback_router(config: &AppConfig, pool: PgPool, peer: &str) -> Router {
+    let dispatcher = ProviderDispatcher::from_config(config).expect("gateway dispatcher");
+    let socket_path = std::env::temp_dir().join(format!("zu-dtone-{}.sock", Uuid::new_v4()));
+    let listener = server::bind(&socket_path).await.expect("dispatch socket");
+    tokio::spawn(server::serve(listener, dispatcher));
+
+    let mut config = config.clone();
+    config.dispatch_socket = socket_path.to_string_lossy().into_owned();
+
     let peer = format!("{peer}:5000");
-    let state = http::build_state(config, None, pool);
+    let state = http::build_state(&config, None, pool);
     http::build_router_from_state(state, false).layer(MockConnectInfo(
         peer.parse::<SocketAddr>().expect("peer address"),
     ))
@@ -558,7 +569,7 @@ async fn callback_rejects_bad_credentials_and_forged_forwarded_addresses() {
     let body = callback_body(&order_id, "txn-denied", 70_000);
 
     let wrong_password = callback_request(
-        callback_router(&config, pool.clone(), CALLBACK_IP),
+        callback_router(&config, pool.clone(), CALLBACK_IP).await,
         Some(&basic_header(CALLBACK_USER, "wrong")),
         None,
         body.clone(),
@@ -567,7 +578,7 @@ async fn callback_rejects_bad_credentials_and_forged_forwarded_addresses() {
     assert_eq!(wrong_password, StatusCode::UNAUTHORIZED);
 
     let no_credentials = callback_request(
-        callback_router(&config, pool.clone(), CALLBACK_IP),
+        callback_router(&config, pool.clone(), CALLBACK_IP).await,
         None,
         None,
         body.clone(),
@@ -576,7 +587,7 @@ async fn callback_rejects_bad_credentials_and_forged_forwarded_addresses() {
     assert_eq!(no_credentials, StatusCode::UNAUTHORIZED);
 
     let forged_forwarded_for = callback_request(
-        callback_router(&config, pool.clone(), "203.0.113.9"),
+        callback_router(&config, pool.clone(), "203.0.113.9").await,
         Some(&basic_header(CALLBACK_USER, CALLBACK_PASS)),
         Some(("x-forwarded-for", CALLBACK_IP)),
         body.clone(),
@@ -585,7 +596,7 @@ async fn callback_rejects_bad_credentials_and_forged_forwarded_addresses() {
     assert_eq!(forged_forwarded_for, StatusCode::UNAUTHORIZED);
 
     let public_peer_spoofing_real_ip = callback_request(
-        callback_router(&config, pool.clone(), "203.0.113.9"),
+        callback_router(&config, pool.clone(), "203.0.113.9").await,
         Some(&basic_header(CALLBACK_USER, CALLBACK_PASS)),
         Some(("x-real-ip", CALLBACK_IP)),
         body.clone(),
@@ -598,7 +609,8 @@ async fn callback_rejects_bad_credentials_and_forged_forwarded_addresses() {
             &base_config("https://dtone.example/v1", ""),
             pool.clone(),
             CALLBACK_IP,
-        ),
+        )
+        .await,
         Some(&basic_header(CALLBACK_USER, CALLBACK_PASS)),
         None,
         body,
@@ -719,7 +731,7 @@ async fn completed_then_reversed_records_two_events_and_applies_both() {
     config.database_url = std::env::var("TEST_DATABASE_URL").expect("test database url");
 
     let accepted = callback_request(
-        callback_router(&config, pool.clone(), CALLBACK_IP),
+        callback_router(&config, pool.clone(), CALLBACK_IP).await,
         Some(&basic_header(CALLBACK_USER, CALLBACK_PASS)),
         None,
         callback_body(&order_id, &transaction_id, 70_000),
@@ -743,7 +755,7 @@ async fn completed_then_reversed_records_two_events_and_applies_both() {
     assert_eq!(token.as_deref(), Some("pin-token-1"));
 
     let replayed = callback_request(
-        callback_router(&config, pool.clone(), CALLBACK_IP),
+        callback_router(&config, pool.clone(), CALLBACK_IP).await,
         Some(&basic_header(CALLBACK_USER, CALLBACK_PASS)),
         None,
         callback_body(&order_id, &transaction_id, 70_000),
@@ -756,7 +768,7 @@ async fn completed_then_reversed_records_two_events_and_applies_both() {
         .await;
 
     let reversed = callback_request(
-        callback_router(&config, pool.clone(), CALLBACK_IP),
+        callback_router(&config, pool.clone(), CALLBACK_IP).await,
         Some(&basic_header(CALLBACK_USER, CALLBACK_PASS)),
         None,
         callback_body(&order_id, &transaction_id, 80_000),

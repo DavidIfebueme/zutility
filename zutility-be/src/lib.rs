@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod db;
+pub mod dispatch;
 pub mod domain;
 pub mod http;
 pub mod integrations;
