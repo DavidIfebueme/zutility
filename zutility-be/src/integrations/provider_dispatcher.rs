@@ -181,8 +181,10 @@ impl ProviderDispatcher {
         let sealed = match crate::dispatch::gateway::SealedGateway::from_config(config) {
             Ok(sealed) => sealed.map(Arc::new),
             Err(error) => {
-                tracing::warn!(error = %error, "sealed dispatch is disabled");
-                None
+                return Err(ProviderError::new(
+                    ProviderErrorKind::Outage,
+                    format!("sealed dispatch keys are configured but unusable: {error}"),
+                ));
             }
         };
 

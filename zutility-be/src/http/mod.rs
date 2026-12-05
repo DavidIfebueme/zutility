@@ -54,7 +54,7 @@ use waitlist_handlers::{waitlist_join, waitlist_resend, waitlist_stats, waitlist
 
 pub async fn build_router(config: &AppConfig) -> Result<Router, anyhow::Error> {
     let pool = PgPool::connect(&config.database_url).await?;
-    seed_dispatch_key(config, &pool).await;
+    seed_dispatch_keys(config, &pool).await;
     let state = build_state(config, None, pool);
     Ok(build_router_from_state(state, true))
 }
@@ -64,12 +64,12 @@ pub async fn build_router_with_rate_cache(
     rate_cache: Option<SharedRateCache>,
     pool: PgPool,
 ) -> Router {
-    seed_dispatch_key(config, &pool).await;
+    seed_dispatch_keys(config, &pool).await;
     let state = build_state(config, rate_cache, pool);
     build_router_from_state(state, true)
 }
 
-async fn seed_dispatch_key(config: &AppConfig, pool: &PgPool) {
+pub async fn seed_dispatch_keys(config: &AppConfig, pool: &PgPool) {
     match crate::dispatch::keys::seed_from_config(config, pool).await {
         Ok(true) => {}
         Ok(false) => tracing::warn!("sealed dispatch public keys are not configured"),

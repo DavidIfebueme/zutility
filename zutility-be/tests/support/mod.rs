@@ -15,7 +15,9 @@ use zutility_be::integrations::provider_dispatcher::ProviderDispatcher;
 
 static SEED: OnceCell<()> = OnceCell::const_new();
 
+#[allow(dead_code)]
 pub struct Session {
+    pub user_id: Uuid,
     pub jwt: String,
     pub csrf: String,
 }
@@ -62,7 +64,11 @@ pub async fn session(pool: &PgPool) -> Option<Session> {
     let secret = SecretString::from(http::DEV_JWT_SECRET.to_string());
     let jwt = zutility_be::http::auth::create_access_jwt(user.id, &user.email, &csrf, &secret, 15)
         .expect("create test jwt");
-    Some(Session { jwt, csrf })
+    Some(Session {
+        user_id: user.id,
+        jwt,
+        csrf,
+    })
 }
 
 #[allow(dead_code)]

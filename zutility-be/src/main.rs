@@ -1,16 +1,16 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use std::net::SocketAddr;
 use sqlx::postgres::PgPoolOptions;
-use tokio::time::{timeout, Duration};
+use std::net::SocketAddr;
+use tokio::time::{Duration, timeout};
 
 use zutility_be::{
     config::{AppConfig, AppEnv, ZcashBackend},
     http,
     integrations::zcash::{
-        validate_runtime_network_policy, validate_backend, validate_rpc_socket_policy,
         MockZcashClient, ZcashClient, ZcashRpcAdapter, ZcashRpcClient, ZingoClient,
+        validate_backend, validate_rpc_socket_policy, validate_runtime_network_policy,
     },
     observability, runtime,
 };
@@ -82,12 +82,13 @@ async fn main() -> Result<()> {
                     None
                 }
                 Err(_) if matches!(config.app_env, AppEnv::Prod) => {
-                    anyhow::bail!(
-                        "zingolib client initialization timed out after {timeout_secs}s"
-                    );
+                    anyhow::bail!("zingolib client initialization timed out after {timeout_secs}s");
                 }
                 Err(_) => {
-                    tracing::error!(timeout_secs, "zingolib client initialization timed out — starting without zcash client");
+                    tracing::error!(
+                        timeout_secs,
+                        "zingolib client initialization timed out — starting without zcash client"
+                    );
                     None
                 }
             }
@@ -115,6 +116,8 @@ async fn main() -> Result<()> {
         }
     };
 
+    http::seed_dispatch_keys(&config, &pool).await;
+
     let state = http::build_state(&config, None, pool.clone());
     let state = match zcash_client {
         Some(client) => state.with_zcash_client(client),
@@ -125,7 +128,11 @@ async fn main() -> Result<()> {
     let app = http::build_router_from_state(state, true);
     let listener = tokio::net::TcpListener::bind(config.http_bind_addr).await?;
     tracing::info!(bind = %config.http_bind_addr, env = ?config.app_env, "backend http server started");
-    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
 
     Ok(())
 }
