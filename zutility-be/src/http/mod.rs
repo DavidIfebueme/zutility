@@ -154,10 +154,6 @@ fn build_router_with_state_and_limits(state: HttpState, enable_rate_limits: bool
         .route("/api/v1/rates/current", get(get_current_rate))
         .route("/api/v1/catalogue", get(get_catalogue))
         .route(
-            "/api/v1/utilities/{slug}/validate",
-            get(validate_utility_reference),
-        )
-        .route(
             "/api/v1/utilities/{slug}/variations",
             get(list_utility_variations),
         )
@@ -196,6 +192,10 @@ fn build_router_with_state_and_limits(state: HttpState, enable_rate_limits: bool
     let admin_secret_for_mw = state.admin_secret.clone();
     let protected_routes = Router::new()
         .route("/api/v1/orders/create", post(create_order))
+        .route(
+            "/api/v1/utilities/{slug}/validate",
+            post(validate_utility_reference),
+        )
         .route("/api/v1/orders/{order_id}", get(get_order))
         .route("/api/v1/orders/{order_id}/stream", get(stream_order))
         .route("/api/v1/orders/{order_id}/cancel", post(cancel_order))

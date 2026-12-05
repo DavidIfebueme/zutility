@@ -82,6 +82,22 @@ async fn get_json(app: &Router, uri: &str) -> (StatusCode, Value) {
     (status, serde_json::from_slice(&body).expect("json body"))
 }
 
+async fn post_json(app: &Router, uri: &str, payload: Value) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(Body::from(payload.to_string()))
+        .expect("build request");
+    let response = app.clone().oneshot(request).await.expect("response");
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("read body");
+
+    (status, serde_json::from_slice(&body).expect("json body"))
+}
+
 async fn create_order(app: &Router, amount_ngn: i64, service_ref: &str) -> Value {
     let payload = serde_json::json!({
         "utility_type": "airtime",
@@ -392,9 +408,10 @@ async fn every_money_dto_carries_the_display_block() {
     assert_eq!(display_currency(&rates), Some("XOF"));
     assert_eq!(rate_available(&rates), Some(true));
 
-    let (status, validated) = get_json(
+    let (status, validated) = post_json(
         &app,
-        "/api/v1/utilities/mtn/validate?ref=08000000003&currency=XOF",
+        "/api/v1/utilities/mtn/validate",
+        serde_json::json!({"reference": "08000000003", "currency": "XOF"}),
     )
     .await;
     assert_eq!(status, StatusCode::OK);

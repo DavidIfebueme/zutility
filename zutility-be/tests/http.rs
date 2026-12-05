@@ -245,6 +245,21 @@ async fn create_order_response_matches_frontend_contract_shape() {
 }
 
 #[tokio::test]
+async fn validate_requires_authentication() {
+    let app = http::router();
+
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/v1/utilities/mtn/validate")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"reference":"08000000000"}"#))
+        .expect("build request");
+
+    let response = app.oneshot(request).await.expect("response");
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn rates_and_validate_endpoints_respond() {
     let app = http::router();
 
@@ -256,12 +271,17 @@ async fn rates_and_validate_endpoints_respond() {
     let rates_res = app.clone().oneshot(rates_req).await.expect("response");
     assert_eq!(rates_res.status(), StatusCode::OK);
 
+    let Some(validate_app) = support::authed_router().await else {
+        return;
+    };
+
     let validate_req = Request::builder()
-        .method("GET")
-        .uri("/api/v1/utilities/mtn/validate?ref=08000000000")
-        .body(Body::empty())
+        .method("POST")
+        .uri("/api/v1/utilities/mtn/validate")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"reference":"08000000000"}"#))
         .expect("build request");
-    let validate_res = app.oneshot(validate_req).await.expect("response");
+    let validate_res = validate_app.oneshot(validate_req).await.expect("response");
     assert_eq!(validate_res.status(), StatusCode::OK);
 }
 

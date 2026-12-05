@@ -177,9 +177,8 @@ pub struct OrderTokenQuery {
     pub currency: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct UtilityValidateQuery {
-    #[serde(rename = "ref")]
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct ValidateUtilityRequest {
     pub reference: String,
     pub meter_type: Option<String>,
     pub currency: Option<String>,

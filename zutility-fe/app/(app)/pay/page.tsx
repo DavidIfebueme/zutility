@@ -285,8 +285,9 @@ export default function PayPage() {
     }
     setValidating(true)
     try {
-      const result = await apiGet<UtilityValidateResponse>(
-        `/api/v1/utilities/${product.slug}/validate?ref=${encodeURIComponent(reference)}`
+      const result = await apiPost<UtilityValidateResponse>(
+        `/api/v1/utilities/${product.slug}/validate`,
+        { reference }
       )
       setValidated(result)
       if (!result.valid) {
