@@ -7,9 +7,10 @@ use std::{
 use axum::{
     Json,
     extract::{ConnectInfo, Extension, Path, Query, State, ws::WebSocketUpgrade},
-    http::StatusCode,
-    response::Response,
+    http::{HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use chrono::{Duration, Utc};
 use rand::{RngExt, distr::Alphanumeric};
 use rust_decimal::Decimal;
@@ -21,7 +22,7 @@ use uuid::Uuid;
 use crate::{
     config::{AppConfig, ZcashNetwork},
     db::{self, CreateOrderInput, OrderRow},
-    dispatch::client::DispatchClient,
+    dispatch::{client::DispatchClient, sealed},
     domain::money::{CurrencyCode, Money},
     domain::order::{OrderStatus, OrderStatusTransition},
     domain::pricing,
@@ -44,9 +45,11 @@ use crate::{
 use super::{
     error::ApiError,
     types::{
-        CancelOrderResponse, CreateOrderRequest, CreateOrderResponse, CurrencyQuery, DisplayMoney,
+        CancelOrderResponse, CreateIntentRequest, CreateIntentResponse, CreateOrderRequest,
+        CreateOrderResponse, CurrencyQuery, DispatchKeyItem, DispatchKeysResponse, DisplayMoney,
         FxQuoteResponse, LegacyValidateQuery, MoneyDto, OrderAccessTokenResponse,
-        OrderStatusResponse, OrderTokenQuery, RateResponse, UtilityValidateResponse,
+        OrderStatusResponse, OrderTokenQuery, RateResponse, RevealOrderResponse,
+        SealedValidateRequest, SealedValidateResponse, UtilityValidateResponse,
         UtilityVariationItem, ValidateUtilityRequest,
     },
 };
@@ -206,6 +209,9 @@ pub async fn create_order(
     Extension(auth_user): Extension<crate::http::mw::AuthenticatedUser>,
     Json(mut payload): Json<CreateOrderRequest>,
 ) -> Result<Json<CreateOrderResponse>, ApiError> {
+    if payload.intent_id.is_some() {
+        return create_sealed_order(state, auth_user, payload).await;
+    }
     validate_create_order_payload(&payload)?;
 
     if db::find_user_by_id(&state.pool, auth_user.user_id)
@@ -343,7 +349,601 @@ pub async fn create_order(
         required_confirmations,
         address_type: payload.zec_address_type.clone(),
         utility_slug: payload.utility_slug.clone(),
+        masked_service_ref: None,
     }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/dispatch/keys",
+    responses(
+        (status = 200, description = "Published sealed dispatch keys", body = DispatchKeysResponse),
+        (status = 500, description = "Internal error", body = super::error::ErrorEnvelope)
+    )
+)]
+pub async fn dispatch_keys(State(state): State<HttpState>) -> Result<Response, ApiError> {
+    let now = Utc::now();
+    let keys = db::list_published_dispatch_keys(&state.pool, now)
+        .await
+        .map_err(internal_err)?;
+
+    let body = DispatchKeysResponse {
+        keys: keys
+            .into_iter()
+            .map(|key| DispatchKeyItem {
+                kid: key.kid,
+                seal_public_key: BASE64.encode(&key.seal_public_key),
+                attest_public_key: BASE64.encode(&key.attest_public_key),
+                not_before: key.not_before,
+                not_after: key.not_after,
+            })
+            .collect(),
+    };
+
+    let mut response = Json(body).into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=3600"),
+    );
+    Ok(response)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/orders/intent",
+    request_body = CreateIntentRequest,
+    responses(
+        (status = 200, description = "Sealed order intent", body = CreateIntentResponse),
+        (status = 400, description = "Validation error", body = super::error::ErrorEnvelope),
+        (status = 429, description = "Rate limit exceeded", body = super::error::ErrorEnvelope),
+        (status = 503, description = "Sealed dispatch unavailable", body = super::error::ErrorEnvelope)
+    )
+)]
+pub async fn create_order_intent(
+    State(state): State<HttpState>,
+    Extension(auth_user): Extension<crate::http::mw::AuthenticatedUser>,
+    Json(payload): Json<CreateIntentRequest>,
+) -> Result<Json<CreateIntentResponse>, ApiError> {
+    enforce_validate_velocity(&state, auth_user.user_id).await?;
+
+    if payload.amount_minor <= 0 {
+        return Err(ApiError::bad_request("amount_minor must be greater than 0"));
+    }
+    if let Some(meter_type) = payload.meter_type.as_deref()
+        && !matches!(meter_type, "prepaid" | "postpaid")
+    {
+        return Err(ApiError::bad_request(
+            "meter_type must be prepaid or postpaid",
+        ));
+    }
+
+    let currency = CurrencyCode::from_iso(&payload.currency)
+        .ok_or_else(|| ApiError::bad_request("unsupported currency"))?;
+    let settlement = money_from_minor(currency, payload.amount_minor)?;
+
+    let product = db::find_product_by_id(&state.pool, payload.product_id)
+        .await
+        .map_err(internal_err)?
+        .ok_or_else(|| ApiError::bad_request("product_unavailable"))?;
+
+    if !product.enabled || !product.country_enabled {
+        return Err(ApiError::bad_request("product_unavailable"));
+    }
+    if !product.sealed_dispatch {
+        return Err(ApiError::bad_request(
+            "product does not use sealed dispatch",
+        ));
+    }
+    if !sealed_provider_eligible(&product.provider, product.failover_provider.as_deref()) {
+        return Err(ApiError::bad_request(
+            "this product cannot use sealed dispatch",
+        ));
+    }
+    if product.destination_currency != currency.iso() {
+        return Err(ApiError::bad_request(
+            "the settlement currency does not match the product",
+        ));
+    }
+
+    let variation = match payload.variation_code.as_deref() {
+        Some(code) => Some(
+            db::find_product_variation(&state.pool, product.id, code)
+                .await
+                .map_err(internal_err)?
+                .filter(|variation| variation.enabled)
+                .ok_or_else(|| ApiError::bad_request("that variation is not available"))?,
+        ),
+        None => {
+            if product.amount_kind == "variation" {
+                return Err(ApiError::bad_request("a variation code is required"));
+            }
+            None
+        }
+    };
+
+    validate_settlement_for(&product, settlement, variation.as_ref())?;
+    let priced = pricing::price(&product.terms(), settlement).map_err(pricing_error)?;
+
+    if state.dispatch_client.is_none() || !sealed_gateway_available(&state).await {
+        return Err(ApiError::service_unavailable(
+            "sealed dispatch is not available right now",
+        ));
+    }
+
+    let now = Utc::now();
+    let keys = db::list_published_dispatch_keys(&state.pool, now)
+        .await
+        .map_err(internal_err)?;
+    let Some(key) = keys.into_iter().next() else {
+        return Err(ApiError::service_unavailable(
+            "sealed dispatch keys are not published",
+        ));
+    };
+
+    let rate = current_rate_for_order(&state, now).await?;
+    let zec_amount = Decimal::new(priced.amount_ngn, 0) / rate.zec_ngn;
+    let rate_snapshot_id = get_or_create_rate_snapshot(&state.pool, &rate)
+        .await
+        .map_err(internal_err)?;
+    let expires_at = now + Duration::minutes(5);
+    let nonce: [u8; 16] = rand::random();
+
+    let intent = db::insert_order_intent(
+        &state.pool,
+        &db::NewOrderIntent {
+            user_id: auth_user.user_id,
+            nonce: nonce.to_vec(),
+            kid: key.kid.clone(),
+            product_id: product.id,
+            utility_type: product.utility_type.clone(),
+            utility_slug: product.slug.clone(),
+            country_iso2: product.country_iso2.clone(),
+            variation_code: payload.variation_code.clone(),
+            meter_type: payload.meter_type.clone(),
+            amount_minor: payload.amount_minor,
+            currency: currency.iso().to_owned(),
+            amount_ngn: priced.amount_ngn,
+            cost_amount: priced.cost_amount,
+            zec_amount,
+            zec_rate_id: rate_snapshot_id,
+            expires_at,
+        },
+    )
+    .await
+    .map_err(internal_err)?;
+
+    Ok(Json(CreateIntentResponse {
+        intent_id: intent.id,
+        nonce: hex::encode(&intent.nonce),
+        kid: intent.kid,
+        expires_at: intent.expires_at,
+        intent_created_at: intent.created_at.timestamp(),
+        amount_minor: intent.amount_minor,
+        zec_amount: intent.zec_amount.round_dp(8).to_string(),
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/dispatch/validate",
+    request_body = SealedValidateRequest,
+    responses(
+        (status = 200, description = "Sealed reference validation", body = SealedValidateResponse),
+        (status = 400, description = "Validation error", body = super::error::ErrorEnvelope),
+        (status = 410, description = "Intent expired", body = super::error::ErrorEnvelope),
+        (status = 503, description = "Gateway unavailable", body = super::error::ErrorEnvelope)
+    )
+)]
+pub async fn validate_sealed_dispatch(
+    State(state): State<HttpState>,
+    Extension(auth_user): Extension<crate::http::mw::AuthenticatedUser>,
+    Json(payload): Json<SealedValidateRequest>,
+) -> Result<Json<SealedValidateResponse>, ApiError> {
+    enforce_validate_velocity(&state, auth_user.user_id).await?;
+
+    let intent = db::find_order_intent(&state.pool, payload.intent_id)
+        .await
+        .map_err(internal_err)?
+        .ok_or_else(|| ApiError::bad_request("intent_not_found"))?;
+
+    if intent.user_id != auth_user.user_id {
+        return Err(ApiError::conflict("intent is not available"));
+    }
+    if intent.consumed_at.is_some() {
+        return Err(ApiError::conflict("intent has already been used"));
+    }
+    let now = Utc::now();
+    if intent.expires_at <= now {
+        return Err(ApiError::gone("intent has expired"));
+    }
+    if payload.kid != intent.kid {
+        return Err(ApiError::bad_request("unknown dispatch key"));
+    }
+
+    let key = db::find_dispatch_key(&state.pool, &payload.kid)
+        .await
+        .map_err(internal_err)?
+        .ok_or_else(|| ApiError::bad_request("unknown dispatch key"))?;
+    if !key.is_published_at(now) {
+        return Err(ApiError::bad_request("unknown dispatch key"));
+    }
+
+    let client = state
+        .dispatch_client
+        .as_ref()
+        .ok_or_else(|| ApiError::service_unavailable("sealed dispatch is not available"))?;
+
+    let aad = intent_aad(&intent);
+    let relay = sealed::SealedValidateRelay {
+        intent_id: intent.id.to_string(),
+        utility_type: intent.utility_type.clone(),
+        utility_slug: intent.utility_slug.clone(),
+        country_iso2: intent.country_iso2.clone(),
+        meter_type: intent.meter_type.clone(),
+        aad: BASE64.encode(&aad),
+        kid: payload.kid,
+        enc: payload.enc,
+        ciphertext: payload.ciphertext,
+        expires_at: intent.expires_at.timestamp(),
+    };
+
+    let result = client.sealed_validate(&relay).await.map_err(sealed_error)?;
+    let expires_at =
+        chrono::DateTime::from_timestamp(result.expires_at, 0).unwrap_or(intent.expires_at);
+
+    Ok(Json(SealedValidateResponse {
+        valid: result.valid,
+        masked_ref: result.masked_ref,
+        masked_name: result.masked_name,
+        biller_name: result.biller_name,
+        amount_minor: result.amount_minor,
+        expires_at,
+        attestation: result.attestation,
+    }))
+}
+
+async fn create_sealed_order(
+    state: HttpState,
+    auth_user: crate::http::mw::AuthenticatedUser,
+    payload: CreateOrderRequest,
+) -> Result<Json<CreateOrderResponse>, ApiError> {
+    if !payload.service_ref.trim().is_empty() || !payload.inputs.is_empty() {
+        return Err(ApiError::bad_request(
+            "sealed orders do not accept service_ref or inputs",
+        ));
+    }
+    if payload.zec_address_type != "shielded" {
+        return Err(ApiError::bad_request(
+            "transparent addresses are not available yet, choose shielded",
+        ));
+    }
+
+    let intent_id = payload
+        .intent_id
+        .ok_or_else(|| ApiError::bad_request("intent_id is required"))?;
+    let kid = payload
+        .kid
+        .as_deref()
+        .ok_or_else(|| ApiError::bad_request("kid is required"))?;
+    let enc_b64 = payload
+        .enc
+        .as_deref()
+        .ok_or_else(|| ApiError::bad_request("enc is required"))?;
+    let ciphertext_b64 = payload
+        .ciphertext
+        .as_deref()
+        .ok_or_else(|| ApiError::bad_request("ciphertext is required"))?;
+    let valid = payload
+        .valid
+        .ok_or_else(|| ApiError::bad_request("valid is required"))?;
+    let masked_ref = payload
+        .masked_ref
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| ApiError::bad_request("masked_ref is required"))?;
+    let masked_name = payload.masked_name.as_deref().unwrap_or_default();
+    let attestation_b64 = payload
+        .attestation
+        .as_deref()
+        .ok_or_else(|| ApiError::bad_request("attestation is required"))?;
+
+    let intent = db::find_order_intent(&state.pool, intent_id)
+        .await
+        .map_err(internal_err)?
+        .ok_or_else(|| ApiError::bad_request("intent_not_found"))?;
+
+    if intent.user_id != auth_user.user_id {
+        return Err(ApiError::conflict("intent is not available"));
+    }
+    if intent.consumed_at.is_some() {
+        return Err(ApiError::conflict("intent has already been used"));
+    }
+    let now = Utc::now();
+    if intent.expires_at <= now {
+        return Err(ApiError::gone("intent has expired"));
+    }
+    if kid != intent.kid {
+        return Err(ApiError::bad_request("unknown dispatch key"));
+    }
+
+    let product = db::find_product_by_id(&state.pool, intent.product_id)
+        .await
+        .map_err(internal_err)?
+        .ok_or_else(|| ApiError::bad_request("product_unavailable"))?;
+    if !product.enabled || !product.sealed_dispatch {
+        return Err(ApiError::bad_request("product_unavailable"));
+    }
+    if !sealed_provider_eligible(&product.provider, product.failover_provider.as_deref()) {
+        return Err(ApiError::bad_request(
+            "this product cannot use sealed dispatch",
+        ));
+    }
+
+    let key = db::find_dispatch_key(&state.pool, kid)
+        .await
+        .map_err(internal_err)?
+        .ok_or_else(|| ApiError::bad_request("unknown dispatch key"))?;
+    if !key.allows_dispatch_at(now) {
+        return Err(ApiError::bad_request("unknown dispatch key"));
+    }
+
+    let enc = sealed::decode_base64(enc_b64)
+        .map_err(|_| ApiError::bad_request("sealed payload is malformed"))?;
+    if enc.len() != sealed::ENC_BYTES {
+        return Err(ApiError::bad_request("sealed payload is malformed"));
+    }
+    let ciphertext = sealed::decode_base64(ciphertext_b64)
+        .map_err(|_| ApiError::bad_request("sealed payload is malformed"))?;
+    let signature = sealed::decode_base64(attestation_b64)
+        .map_err(|_| ApiError::bad_request("attestation is invalid"))?;
+
+    if !valid {
+        return Err(ApiError::bad_request("the account did not validate"));
+    }
+
+    let preimage = sealed::AttestationFields {
+        intent_id: &intent.id.to_string(),
+        kid,
+        ciphertext: &ciphertext,
+        valid,
+        masked_ref,
+        masked_name,
+        expires_at: intent.expires_at.timestamp(),
+    }
+    .encode();
+    if !sealed::verify_attestation(&key.attest_public_key, &preimage, &signature) {
+        return Err(ApiError::bad_request("attestation is invalid"));
+    }
+
+    let settlement = money_from_minor(
+        CurrencyCode::from_iso(&intent.currency)
+            .ok_or_else(|| ApiError::bad_request("unsupported settlement currency"))?,
+        intent.amount_minor,
+    )?;
+
+    let mut blob = enc;
+    blob.extend_from_slice(&ciphertext);
+    let sealed_aad = intent_aad(&intent);
+
+    let order_access_token = generate_token(48);
+    let access_token_hash =
+        auth::hash_order_token(&state.order_token_hmac_secret, &order_access_token)
+            .map_err(internal_err)?;
+    let required_confirmations = if payload.zec_address_type == "shielded" {
+        state.required_confs_shielded
+    } else {
+        state.required_confs_transparent
+    };
+
+    let input = db::SealedOrderInput {
+        access_token_hash,
+        intent_id: intent.id,
+        utility_type: intent.utility_type.clone(),
+        utility_slug: intent.utility_slug.clone(),
+        amount_ngn: intent.amount_ngn,
+        country_iso2: intent.country_iso2.clone(),
+        product_id: Some(intent.product_id),
+        settlement,
+        cost_amount: intent.cost_amount,
+        fulfilment_kind: Some(product.fulfilment_kind.clone()),
+        address_type: payload.zec_address_type.clone(),
+        zec_amount: intent.zec_amount,
+        zec_rate_id: intent.zec_rate_id,
+        required_confs: i32::from(required_confirmations),
+        expires_at: now + Duration::minutes(state.order_expiry_minutes),
+        metadata: serde_json::json!({
+            "utility_slug": intent.utility_slug,
+            "variation_code": intent.variation_code,
+            "meter_type": intent.meter_type,
+            "country_iso2": intent.country_iso2,
+            "product_id": intent.product_id,
+            "sealed_dispatch": true,
+        }),
+        variation_code: intent.variation_code.clone(),
+        masked_service_ref: masked_ref.to_owned(),
+        masked_customer_name: (!masked_name.is_empty()).then(|| masked_name.to_owned()),
+        sealed_blob: blob,
+        sealed_kid: kid.to_owned(),
+        sealed_aad,
+    };
+
+    let network = state.zcash_network.as_str();
+    let mut tx = db::begin_tx(&state.pool).await.map_err(internal_err)?;
+    let Some(consumed) = db::consume_order_intent_tx(&mut tx, intent.id, auth_user.user_id)
+        .await
+        .map_err(internal_err)?
+    else {
+        return Err(ApiError::conflict("intent has already been used"));
+    };
+    let (order_id, deposit_address) =
+        db::insert_sealed_order_with_claimed_address(&mut tx, &input, network)
+            .await
+            .map_err(internal_err)?;
+    db::set_order_user_id_tx(&mut tx, order_id, auth_user.user_id)
+        .await
+        .map_err(internal_err)?;
+    tx.commit().await.map_err(internal_err)?;
+
+    state.observability.metrics().increment_order_creations();
+
+    Ok(Json(CreateOrderResponse {
+        order_id,
+        order_access_token,
+        deposit_address: deposit_address.clone(),
+        zec_amount: consumed.zec_amount.round_dp(8).to_string(),
+        expires_at: input.expires_at,
+        qr_data: format!(
+            "zcash:{deposit_address}?amount={}",
+            consumed.zec_amount.round_dp(8)
+        ),
+        required_confirmations,
+        address_type: payload.zec_address_type,
+        utility_slug: input.utility_slug,
+        masked_service_ref: Some(masked_ref.to_owned()),
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/ops/orders/{order_id}/reveal",
+    params(("order_id" = Uuid, Path, description = "Order id")),
+    responses(
+        (status = 200, description = "Revealed order reference", body = RevealOrderResponse),
+        (status = 404, description = "Order not found", body = super::error::ErrorEnvelope),
+        (status = 503, description = "Gateway unavailable", body = super::error::ErrorEnvelope)
+    )
+)]
+pub async fn reveal_order(
+    Path(order_id): Path<Uuid>,
+    State(state): State<HttpState>,
+) -> Result<Json<RevealOrderResponse>, ApiError> {
+    let order = db::get_order_by_id(&state.pool, order_id)
+        .await
+        .map_err(internal_err)?
+        .ok_or_else(|| ApiError::not_found("order not found"))?;
+
+    let (service_ref, inputs) = match (&order.sealed_blob, &order.sealed_aad, &order.sealed_kid) {
+        (Some(blob), Some(aad), Some(kid)) => {
+            let client = state
+                .dispatch_client
+                .as_ref()
+                .ok_or_else(|| ApiError::service_unavailable("sealed dispatch is not available"))?;
+            let key = db::find_dispatch_key(&state.pool, kid)
+                .await
+                .map_err(internal_err)?
+                .ok_or_else(|| ApiError::service_unavailable("sealed key is not available"))?;
+            if !key.allows_dispatch_at(Utc::now()) {
+                return Err(ApiError::service_unavailable("sealed key is not available"));
+            }
+            let revealed = client
+                .sealed_reveal(&sealed::SealedRevealRelay {
+                    kid: kid.clone(),
+                    aad: BASE64.encode(aad),
+                    blob: BASE64.encode(blob),
+                })
+                .await
+                .map_err(sealed_error)?;
+            (revealed.service_ref, revealed.inputs)
+        }
+        _ => (
+            order
+                .service_ref
+                .clone()
+                .ok_or_else(|| ApiError::not_found("no reference stored"))?,
+            order.inputs.clone(),
+        ),
+    };
+
+    db::record_order_audit(
+        &state.pool,
+        order_id,
+        "sealed_reveal",
+        serde_json::json!({ "actor": "admin" }),
+    )
+    .await
+    .map_err(internal_err)?;
+
+    Ok(Json(RevealOrderResponse {
+        order_id,
+        service_ref,
+        inputs,
+    }))
+}
+
+fn money_from_minor(currency: CurrencyCode, amount_minor: i64) -> Result<Money, ApiError> {
+    let factor = Decimal::from(10u64.pow(currency.exponent()));
+    Money::new(currency, Decimal::from(amount_minor) / factor)
+        .map_err(|error| ApiError::bad_request(error.to_string()))
+}
+
+fn sealed_provider_eligible(provider: &str, failover: Option<&str>) -> bool {
+    let excluded = |name: &str| matches!(name, "remita" | "remita_collections");
+    !excluded(provider) && failover.map(|name| !excluded(name)).unwrap_or(true)
+}
+
+fn validate_settlement_for(
+    product: &db::ProductRow,
+    settlement: Money,
+    variation: Option<&db::ProductVariationRow>,
+) -> Result<(), ApiError> {
+    pricing::validate_settlement(
+        &product.terms(),
+        settlement,
+        variation.map(|variation| variation.amount),
+    )
+    .map_err(pricing_error)
+}
+
+async fn sealed_gateway_available(state: &HttpState) -> bool {
+    match state.dispatch_client.as_ref() {
+        Some(client) => client.sealing_status().await.unwrap_or(false),
+        None => false,
+    }
+}
+
+async fn current_rate_for_order(
+    state: &HttpState,
+    now: chrono::DateTime<Utc>,
+) -> Result<CurrentRate, ApiError> {
+    let rate = state.rate_cache.read().await.clone();
+    if rate.zec_ngn <= Decimal::ZERO {
+        return Err(ApiError::internal(
+            "rate data unavailable — please try again in a moment",
+        ));
+    }
+    if now - rate.updated_at > Duration::minutes(state.rate_lock_minutes) {
+        return Err(ApiError::service_unavailable(
+            "the exchange rate is stale, please try again in a moment",
+        ));
+    }
+    Ok(rate)
+}
+
+fn intent_aad(intent: &db::OrderIntentRow) -> Vec<u8> {
+    sealed::AadFields {
+        intent_id: &intent.id.to_string(),
+        nonce_hex: &hex::encode(&intent.nonce),
+        user_id: &intent.user_id.to_string(),
+        product_id: &intent.product_id.to_string(),
+        utility_slug: &intent.utility_slug,
+        country_iso2: &intent.country_iso2,
+        variation_code: intent.variation_code.as_deref(),
+        meter_type: intent.meter_type.as_deref(),
+        amount_minor: intent.amount_minor,
+        currency: &intent.currency,
+        kid: &intent.kid,
+        intent_created_at: intent.created_at.timestamp(),
+    }
+    .encode()
+}
+
+fn sealed_error(error: ProviderError) -> ApiError {
+    match error.kind {
+        ProviderErrorKind::Outage | ProviderErrorKind::Transient => {
+            ApiError::service_unavailable(privacy::scrub_identifier(&error.message))
+        }
+        _ => ApiError::bad_request(privacy::scrub_identifier(&error.message)),
+    }
 }
 
 pub(crate) struct ResolvedProduct {
@@ -628,6 +1228,7 @@ pub async fn get_order(
         utility_type: order.utility_type,
         utility_slug: order.utility_slug,
         service_ref: order.service_ref,
+        masked_service_ref: order.masked_service_ref,
         amount_ngn: order.amount_ngn,
         zec_amount: order.zec_amount.round_dp(8).to_string(),
         deposit_address: order.deposit_address.clone(),
@@ -2001,6 +2602,14 @@ mod tests {
             product_id: None,
             settlement: None,
             inputs: std::collections::BTreeMap::new(),
+            intent_id: None,
+            kid: None,
+            enc: None,
+            ciphertext: None,
+            valid: None,
+            masked_ref: None,
+            masked_name: None,
+            attestation: None,
         }
     }
 
@@ -2077,7 +2686,14 @@ mod tests {
             access_token_hash: String::new(),
             utility_type: String::from("airtime"),
             utility_slug: String::from("mtn"),
-            service_ref: String::new(),
+            service_ref: Some(String::new()),
+            masked_service_ref: None,
+            masked_customer_name: None,
+            sealed_blob: None,
+            sealed_kid: None,
+            sealed_aad: None,
+            intent_id: None,
+            held_since: None,
             amount_ngn: 0,
             country_iso2: String::from("NG"),
             product_id: None,

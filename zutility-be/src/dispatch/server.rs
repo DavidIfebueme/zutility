@@ -187,7 +187,41 @@ async fn respond(request: DispatchRequest, dispatcher: &ProviderDispatcher) -> D
         DispatchRequest::ProviderMetrics => {
             DispatchResponse::ProviderMetrics(dispatcher.render_provider_metrics().await)
         }
+        DispatchRequest::SealingStatus => DispatchResponse::SealingStatus(
+            dispatcher
+                .sealed()
+                .map(|sealed| sealed.is_available())
+                .unwrap_or(false),
+        ),
+        DispatchRequest::SealedValidate { request } => match dispatcher.sealed() {
+            Some(sealed) => match sealed.validate(&request, dispatcher).await {
+                Ok(result) => DispatchResponse::SealedValidate(result),
+                Err(error) => DispatchResponse::Error(error.into()),
+            },
+            None => DispatchResponse::Error(missing_sealed().into()),
+        },
+        DispatchRequest::SealedPurchase { request } => match dispatcher.sealed() {
+            Some(sealed) => match sealed.purchase(&request, dispatcher).await {
+                Ok(result) => DispatchResponse::SealedPurchase(result),
+                Err(error) => DispatchResponse::Error(error.into()),
+            },
+            None => DispatchResponse::Error(missing_sealed().into()),
+        },
+        DispatchRequest::SealedReveal { request } => match dispatcher.sealed() {
+            Some(sealed) => match sealed.reveal(&request) {
+                Ok(result) => DispatchResponse::SealedReveal(result),
+                Err(error) => DispatchResponse::Error(error.into()),
+            },
+            None => DispatchResponse::Error(missing_sealed().into()),
+        },
     }
+}
+
+fn missing_sealed() -> ProviderError {
+    ProviderError::new(
+        ProviderErrorKind::Outage,
+        "sealed dispatch is not configured",
+    )
 }
 
 fn missing_dtone() -> ProviderError {

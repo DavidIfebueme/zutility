@@ -69,7 +69,14 @@ pub struct OrderRow {
     pub access_token_hash: String,
     pub utility_type: String,
     pub utility_slug: String,
-    pub service_ref: String,
+    pub service_ref: Option<String>,
+    pub masked_service_ref: Option<String>,
+    pub masked_customer_name: Option<String>,
+    pub sealed_blob: Option<Vec<u8>>,
+    pub sealed_kid: Option<String>,
+    pub sealed_aad: Option<Vec<u8>>,
+    pub intent_id: Option<Uuid>,
+    pub held_since: Option<DateTime<Utc>>,
     pub amount_ngn: i64,
     pub country_iso2: String,
     pub product_id: Option<Uuid>,
@@ -113,7 +120,9 @@ const ORDER_COLUMNS: &str =
             deposit_address, address_type, zec_amount, zec_rate_id,
             txid, confirmations, required_confs, total_received, created_at,
             expires_at, confirmed_at, completed_at, vtpass_request_id,
-            delivery_token, ip_hash, metadata, variation_code, provider, customer_name, user_id";
+            delivery_token, ip_hash, metadata, variation_code, provider, customer_name, user_id,
+            masked_service_ref, masked_customer_name, sealed_blob, sealed_kid, sealed_aad,
+            intent_id, held_since";
 
 impl OrderRow {
     pub fn status(&self) -> Result<OrderStatus> {
@@ -487,6 +496,337 @@ pub async fn insert_order_with_claimed_address(
     .await?;
 
     Ok((order_id, deposit_address))
+}
+
+#[derive(Debug, Clone)]
+pub struct NewOrderIntent {
+    pub user_id: Uuid,
+    pub nonce: Vec<u8>,
+    pub kid: String,
+    pub product_id: Uuid,
+    pub utility_type: String,
+    pub utility_slug: String,
+    pub country_iso2: String,
+    pub variation_code: Option<String>,
+    pub meter_type: Option<String>,
+    pub amount_minor: i64,
+    pub currency: String,
+    pub amount_ngn: i64,
+    pub cost_amount: Decimal,
+    pub zec_amount: Decimal,
+    pub zec_rate_id: Uuid,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OrderIntentRow {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub nonce: Vec<u8>,
+    pub kid: String,
+    pub product_id: Uuid,
+    pub utility_type: String,
+    pub utility_slug: String,
+    pub country_iso2: String,
+    pub variation_code: Option<String>,
+    pub meter_type: Option<String>,
+    pub amount_minor: i64,
+    pub currency: String,
+    pub amount_ngn: i64,
+    pub cost_amount: Decimal,
+    pub zec_amount: Decimal,
+    pub zec_rate_id: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub consumed_at: Option<DateTime<Utc>>,
+}
+
+const ORDER_INTENT_COLUMNS: &str = "id, user_id, nonce, kid, product_id, utility_type,
+    utility_slug, country_iso2, variation_code, meter_type, amount_minor, currency,
+    amount_ngn, cost_amount, zec_amount, zec_rate_id, created_at, expires_at, consumed_at";
+
+#[derive(Debug, Clone)]
+pub struct SealedOrderInput {
+    pub access_token_hash: String,
+    pub intent_id: Uuid,
+    pub utility_type: String,
+    pub utility_slug: String,
+    pub amount_ngn: i64,
+    pub country_iso2: String,
+    pub product_id: Option<Uuid>,
+    pub settlement: Money,
+    pub cost_amount: Decimal,
+    pub fulfilment_kind: Option<String>,
+    pub address_type: String,
+    pub zec_amount: Decimal,
+    pub zec_rate_id: Uuid,
+    pub required_confs: i32,
+    pub expires_at: DateTime<Utc>,
+    pub metadata: Value,
+    pub variation_code: Option<String>,
+    pub masked_service_ref: String,
+    pub masked_customer_name: Option<String>,
+    pub sealed_blob: Vec<u8>,
+    pub sealed_kid: String,
+    pub sealed_aad: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DispatchKeyRow {
+    pub kid: String,
+    pub seal_public_key: Vec<u8>,
+    pub attest_public_key: Vec<u8>,
+    pub not_before: DateTime<Utc>,
+    pub not_after: DateTime<Utc>,
+    pub retired_at: Option<DateTime<Utc>>,
+}
+
+impl DispatchKeyRow {
+    pub fn is_published_at(&self, now: DateTime<Utc>) -> bool {
+        self.not_before <= now
+            && self.not_after > now
+            && self.retired_at.map(|retired| retired > now).unwrap_or(true)
+    }
+
+    pub fn allows_dispatch_at(&self, now: DateTime<Utc>) -> bool {
+        self.not_before <= now
+            && self
+                .retired_at
+                .map(|retired| retired > now - chrono::Duration::days(30))
+                .unwrap_or(true)
+    }
+}
+
+pub async fn insert_order_intent(
+    pool: &PgPool,
+    intent: &NewOrderIntent,
+) -> Result<OrderIntentRow> {
+    let row = sqlx::query(&format!(
+        "INSERT INTO order_intents (
+            user_id, nonce, kid, product_id, utility_type, utility_slug, country_iso2,
+            variation_code, meter_type, amount_minor, currency, amount_ngn, cost_amount,
+            zec_amount, zec_rate_id, expires_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+         RETURNING {ORDER_INTENT_COLUMNS}"
+    ))
+    .bind(intent.user_id)
+    .bind(&intent.nonce)
+    .bind(&intent.kid)
+    .bind(intent.product_id)
+    .bind(&intent.utility_type)
+    .bind(&intent.utility_slug)
+    .bind(&intent.country_iso2)
+    .bind(&intent.variation_code)
+    .bind(&intent.meter_type)
+    .bind(intent.amount_minor)
+    .bind(&intent.currency)
+    .bind(intent.amount_ngn)
+    .bind(intent.cost_amount)
+    .bind(intent.zec_amount)
+    .bind(intent.zec_rate_id)
+    .bind(intent.expires_at)
+    .fetch_one(pool)
+    .await?;
+
+    map_order_intent_row(row)
+}
+
+pub async fn find_order_intent(pool: &PgPool, id: Uuid) -> Result<Option<OrderIntentRow>> {
+    let row = sqlx::query(&format!(
+        "SELECT {ORDER_INTENT_COLUMNS} FROM order_intents WHERE id = $1"
+    ))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+
+    row.map(map_order_intent_row).transpose()
+}
+
+pub async fn consume_order_intent_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    user_id: Uuid,
+) -> Result<Option<OrderIntentRow>> {
+    let row = sqlx::query(&format!(
+        "UPDATE order_intents
+            SET consumed_at = now()
+          WHERE id = $1
+            AND user_id = $2
+            AND consumed_at IS NULL
+            AND expires_at > now()
+         RETURNING {ORDER_INTENT_COLUMNS}"
+    ))
+    .bind(id)
+    .bind(user_id)
+    .fetch_optional(tx.as_mut())
+    .await?;
+
+    row.map(map_order_intent_row).transpose()
+}
+
+pub async fn upsert_dispatch_key(
+    pool: &PgPool,
+    kid: &str,
+    seal_public_key: &[u8],
+    attest_public_key: &[u8],
+    not_before: DateTime<Utc>,
+    not_after: DateTime<Utc>,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO dispatch_keys (kid, seal_public_key, attest_public_key, not_before, not_after)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (kid) DO UPDATE
+            SET seal_public_key = EXCLUDED.seal_public_key,
+                attest_public_key = EXCLUDED.attest_public_key,
+                not_before = EXCLUDED.not_before,
+                not_after = EXCLUDED.not_after",
+    )
+    .bind(kid)
+    .bind(seal_public_key)
+    .bind(attest_public_key)
+    .bind(not_before)
+    .bind(not_after)
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
+pub async fn find_dispatch_key(pool: &PgPool, kid: &str) -> Result<Option<DispatchKeyRow>> {
+    let row = sqlx::query(
+        "SELECT kid, seal_public_key, attest_public_key, not_before, not_after, retired_at
+         FROM dispatch_keys WHERE kid = $1",
+    )
+    .bind(kid)
+    .fetch_optional(pool)
+    .await?;
+
+    row.map(map_dispatch_key_row).transpose()
+}
+
+pub async fn list_published_dispatch_keys(
+    pool: &PgPool,
+    now: DateTime<Utc>,
+) -> Result<Vec<DispatchKeyRow>> {
+    let rows = sqlx::query(
+        "SELECT kid, seal_public_key, attest_public_key, not_before, not_after, retired_at
+         FROM dispatch_keys
+         WHERE not_before <= $1
+           AND not_after > $1
+           AND (retired_at IS NULL OR retired_at > $1)
+         ORDER BY not_before DESC",
+    )
+    .bind(now)
+    .fetch_all(pool)
+    .await?;
+
+    rows.into_iter().map(map_dispatch_key_row).collect()
+}
+
+pub async fn insert_sealed_order_with_claimed_address(
+    tx: &mut Transaction<'_, Postgres>,
+    input: &SealedOrderInput,
+    network: &str,
+) -> Result<(Uuid, String)> {
+    let order_id = Uuid::new_v4();
+    let deposit_address =
+        claim_unused_deposit_address(tx, order_id, &input.address_type, network).await?;
+
+    sqlx::query(
+        "INSERT INTO orders (
+            id, status, access_token_hash, utility_type, utility_slug, service_ref,
+            amount_ngn, country_iso2, product_id, settlement_currency, settlement_amount,
+            cost_currency, cost_amount, inputs, fulfilment_kind, deposit_address, address_type,
+            zec_amount, zec_rate_id, required_confs, expires_at, metadata, variation_code,
+            intent_id, masked_service_ref, masked_customer_name, sealed_blob, sealed_kid,
+            sealed_aad
+         ) VALUES (
+            $1, $2, $3, $4, $5, NULL, $6, $7, $8, $9, $10, $11, $12, '{}', $13, $14, $15,
+            $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27
+         )",
+    )
+    .bind(order_id)
+    .bind(OrderStatus::AwaitingPayment.as_db())
+    .bind(&input.access_token_hash)
+    .bind(&input.utility_type)
+    .bind(&input.utility_slug)
+    .bind(input.amount_ngn)
+    .bind(&input.country_iso2)
+    .bind(input.product_id)
+    .bind(input.settlement.currency().iso())
+    .bind(input.settlement.amount())
+    .bind(CurrencyCode::Ngn.iso())
+    .bind(input.cost_amount)
+    .bind(&input.fulfilment_kind)
+    .bind(&deposit_address)
+    .bind(&input.address_type)
+    .bind(input.zec_amount)
+    .bind(input.zec_rate_id)
+    .bind(input.required_confs)
+    .bind(input.expires_at)
+    .bind(&input.metadata)
+    .bind(&input.variation_code)
+    .bind(input.intent_id)
+    .bind(&input.masked_service_ref)
+    .bind(&input.masked_customer_name)
+    .bind(&input.sealed_blob)
+    .bind(&input.sealed_kid)
+    .bind(&input.sealed_aad)
+    .execute(tx.as_mut())
+    .await?;
+
+    Ok((order_id, deposit_address))
+}
+
+fn map_order_intent_row(row: sqlx::postgres::PgRow) -> Result<OrderIntentRow> {
+    Ok(OrderIntentRow {
+        id: row.try_get("id")?,
+        user_id: row.try_get("user_id")?,
+        nonce: row.try_get("nonce")?,
+        kid: row.try_get("kid")?,
+        product_id: row.try_get("product_id")?,
+        utility_type: row.try_get("utility_type")?,
+        utility_slug: row.try_get("utility_slug")?,
+        country_iso2: row.try_get("country_iso2")?,
+        variation_code: row.try_get("variation_code")?,
+        meter_type: row.try_get("meter_type")?,
+        amount_minor: row.try_get("amount_minor")?,
+        currency: row.try_get("currency")?,
+        amount_ngn: row.try_get("amount_ngn")?,
+        cost_amount: row.try_get("cost_amount")?,
+        zec_amount: row.try_get("zec_amount")?,
+        zec_rate_id: row.try_get("zec_rate_id")?,
+        created_at: row.try_get("created_at")?,
+        expires_at: row.try_get("expires_at")?,
+        consumed_at: row.try_get("consumed_at")?,
+    })
+}
+
+fn map_dispatch_key_row(row: sqlx::postgres::PgRow) -> Result<DispatchKeyRow> {
+    Ok(DispatchKeyRow {
+        kid: row.try_get("kid")?,
+        seal_public_key: row.try_get("seal_public_key")?,
+        attest_public_key: row.try_get("attest_public_key")?,
+        not_before: row.try_get("not_before")?,
+        not_after: row.try_get("not_after")?,
+        retired_at: row.try_get("retired_at")?,
+    })
+}
+
+pub async fn record_order_audit(
+    pool: &PgPool,
+    order_id: Uuid,
+    event: &str,
+    detail: Value,
+) -> Result<()> {
+    sqlx::query("INSERT INTO audit_log (order_id, event, detail) VALUES ($1, $2, $3)")
+        .bind(order_id)
+        .bind(event)
+        .bind(detail)
+        .execute(pool)
+        .await?;
+
+    Ok(())
 }
 
 pub async fn apply_order_status_transition(
@@ -2131,6 +2471,13 @@ fn map_order_row(row: sqlx::postgres::PgRow) -> Result<OrderRow> {
         utility_type: row.try_get("utility_type")?,
         utility_slug: row.try_get("utility_slug")?,
         service_ref: row.try_get("service_ref")?,
+        masked_service_ref: row.try_get("masked_service_ref")?,
+        masked_customer_name: row.try_get("masked_customer_name")?,
+        sealed_blob: row.try_get("sealed_blob")?,
+        sealed_kid: row.try_get("sealed_kid")?,
+        sealed_aad: row.try_get("sealed_aad")?,
+        intent_id: row.try_get("intent_id")?,
+        held_since: row.try_get("held_since")?,
         amount_ngn: row.try_get("amount_ngn")?,
         country_iso2: row.try_get("country_iso2")?,
         product_id: row.try_get("product_id")?,
@@ -2571,7 +2918,7 @@ pub async fn list_catalogue(
                 p.service_ref_pattern, p.quick_amounts, p.amount_kind, p.amount_min,
                 p.amount_max, p.amount_increment, p.destination_currency,
                 p.fulfilment_kind, p.operator_id, p.operator_name, p.required_fields,
-                p.field_labels
+                p.field_labels, p.sealed_dispatch
          FROM countries c
          JOIN provider_products p ON p.country_iso2 = c.iso2 AND p.enabled
          WHERE c.enabled AND ($1::text IS NULL OR c.iso2::text = $1)
@@ -2657,6 +3004,7 @@ pub async fn list_catalogue(
             operator_name: row.try_get("operator_name")?,
             required_fields: row.try_get("required_fields")?,
             field_labels: row.try_get("field_labels")?,
+            sealed_dispatch: row.try_get("sealed_dispatch")?,
             variations: variations.remove(&product_id).unwrap_or_default(),
         };
         country_products.entry(iso2).or_default().push(product);
@@ -2686,6 +3034,7 @@ const PRODUCT_COLUMNS: &str = "p.id, p.provider, p.failover_provider, p.provider
             p.amount_min, p.amount_max, p.amount_increment, p.destination_currency,
             p.fulfilment_kind, p.wholesale_rate, p.wholesale_fee, p.retail_rate, p.retail_fee,
             p.required_fields, p.enabled, p.synced_at, p.operator_id,
+            p.sealed_dispatch,
             c.enabled AS country_enabled, c.iso3 AS country_iso3";
 
 #[derive(Debug, Clone)]
@@ -2715,6 +3064,7 @@ pub struct ProductRow {
     pub enabled: bool,
     pub synced_at: DateTime<Utc>,
     pub operator_id: Option<String>,
+    pub sealed_dispatch: bool,
 }
 
 impl ProductRow {
@@ -2905,5 +3255,6 @@ fn map_product_row(row: sqlx::postgres::PgRow) -> Result<ProductRow> {
         enabled: row.try_get("enabled")?,
         synced_at: row.try_get("synced_at")?,
         operator_id: row.try_get("operator_id")?,
+        sealed_dispatch: row.try_get("sealed_dispatch")?,
     })
 }

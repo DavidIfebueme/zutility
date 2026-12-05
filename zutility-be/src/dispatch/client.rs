@@ -245,6 +245,62 @@ impl DispatchClient {
         .await
     }
 
+    pub async fn sealing_status(&self) -> Result<bool, ProviderError> {
+        self.request(DispatchRequest::SealingStatus, |response| match response {
+            DispatchResponse::SealingStatus(available) => Some(available),
+            _ => None,
+        })
+        .await
+    }
+
+    pub async fn sealed_validate(
+        &self,
+        request: &super::sealed::SealedValidateRelay,
+    ) -> Result<super::sealed::SealedValidateResult, ProviderError> {
+        self.request(
+            DispatchRequest::SealedValidate {
+                request: request.clone(),
+            },
+            |response| match response {
+                DispatchResponse::SealedValidate(result) => Some(result),
+                _ => None,
+            },
+        )
+        .await
+    }
+
+    pub async fn sealed_purchase(
+        &self,
+        request: &super::sealed::SealedPurchaseRelay,
+    ) -> Result<super::sealed::SealedPurchaseResult, ProviderError> {
+        self.request(
+            DispatchRequest::SealedPurchase {
+                request: request.clone(),
+            },
+            |response| match response {
+                DispatchResponse::SealedPurchase(result) => Some(result),
+                _ => None,
+            },
+        )
+        .await
+    }
+
+    pub async fn sealed_reveal(
+        &self,
+        request: &super::sealed::SealedRevealRelay,
+    ) -> Result<super::sealed::SealedRevealResult, ProviderError> {
+        self.request(
+            DispatchRequest::SealedReveal {
+                request: request.clone(),
+            },
+            |response| match response {
+                DispatchResponse::SealedReveal(result) => Some(result),
+                _ => None,
+            },
+        )
+        .await
+    }
+
     pub async fn dtone_products(
         &self,
         country_iso3: &str,

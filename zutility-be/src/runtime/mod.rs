@@ -4,6 +4,7 @@ use std::time::Duration;
 use anyhow::Result;
 use chrono::Utc;
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
 use sqlx::PgPool;
 use tokio::time::interval;
 use uuid::Uuid;
@@ -12,6 +13,7 @@ use crate::{
     config::AppConfig,
     db,
     dispatch::client::DispatchClient,
+    dispatch::sealed,
     domain::{
         gift::{GiftStatus, HeldGiftOutcome, held_gift_outcome},
         order::{OrderStatus, OrderStatusTransition, ThresholdPolicy},
@@ -753,14 +755,14 @@ pub fn purchase_request_for(
         context: ProviderContext {
             utility_type: order.utility_type.clone(),
             service_id: order.utility_slug.clone(),
-            billers_code: order.service_ref.clone(),
+            billers_code: order.service_ref.clone().unwrap_or_default(),
             variation_code: order.variation_code.clone(),
             meter_type: order
                 .metadata
                 .get("meter_type")
                 .and_then(serde_json::Value::as_str)
                 .map(ToOwned::to_owned),
-            phone: Some(order.service_ref.clone()),
+            phone: order.service_ref.clone(),
         },
         cost_ngn: order.cost()?,
         settlement: order.settlement()?,
@@ -789,10 +791,15 @@ async fn load_order_product(
     Ok((product, variation))
 }
 
+fn minor_units(money: crate::domain::money::Money) -> i64 {
+    let factor = Decimal::from(10u64.pow(money.currency().exponent()));
+    (money.amount() * factor).round().to_i64().unwrap_or(i64::MAX)
+}
+
 fn request_id_for(order: &db::OrderRow, provider_name: &str) -> String {
     match provider_name {
         DTONE_PROVIDER_NAME => order.id.to_string(),
-        "remita" | "remita_collections" => order.service_ref.clone(),
+        "remita" | "remita_collections" => order.service_ref.clone().unwrap_or_default(),
         "inlomax" => format!("inl-{}", order.id.as_simple()),
         _ => format!("vp-{}", order.id.as_simple()),
     }
@@ -847,17 +854,73 @@ async fn dispatch_utility(
 
     let request = purchase_request_for(order, product.as_ref(), variation.as_ref(), &request_id)?;
 
-    let response = match &product {
-        Some(product) => {
-            dispatcher
-                .pay_for_product(
-                    &product.provider,
-                    product.failover_provider.as_deref(),
-                    &request,
-                )
-                .await
+    let response = if let (Some(blob), Some(aad), Some(kid)) =
+        (&order.sealed_blob, &order.sealed_aad, &order.sealed_kid)
+    {
+        let key = db::find_dispatch_key(pool, kid).await?;
+        match key {
+            Some(key) if key.allows_dispatch_at(Utc::now()) => {
+                let (enc, ciphertext) = sealed::split_blob(blob)
+                    .map_err(|_| anyhow::anyhow!("stored sealed payload is malformed"))?;
+                let (Some(product), _) = (&product, &variation) else {
+                    anyhow::bail!("sealed order is missing its product");
+                };
+                let settlement = order.settlement()?;
+                let relay = sealed::SealedPurchaseRelay {
+                    order_id: order.id,
+                    request_id: request_id.clone(),
+                    provider: product.provider.clone(),
+                    failover_provider: product.failover_provider.clone(),
+                    provider_product_id: variation
+                        .as_ref()
+                        .map(|variation| variation.provider_product_id.clone())
+                        .unwrap_or_else(|| product.provider_product_id.clone()),
+                    utility_type: order.utility_type.clone(),
+                    utility_slug: order.utility_slug.clone(),
+                    variation_code: order.variation_code.clone(),
+                    meter_type: order
+                        .metadata
+                        .get("meter_type")
+                        .and_then(serde_json::Value::as_str)
+                        .map(ToOwned::to_owned),
+                    cost_ngn: order.cost()?,
+                    settlement,
+                    amount_minor: minor_units(settlement),
+                    zec_amount: order.zec_amount,
+                    external_id: order.id.to_string(),
+                    aad: sealed::encode_base64(aad),
+                    kid: kid.clone(),
+                    enc: sealed::encode_base64(enc),
+                    ciphertext: sealed::encode_base64(ciphertext),
+                };
+                dispatcher
+                    .sealed_purchase(&relay)
+                    .await
+                    .map(|result| crate::integrations::utility_provider::UtilityPurchaseResponse {
+                        provider_reference: result.provider_reference,
+                        provider_request_id: result.provider_request_id,
+                        status: result.status,
+                        token: result.token,
+                        raw: serde_json::json!({ "safe_message": result.safe_message }),
+                    })
+            }
+            _ => Err(crate::integrations::utility_provider::ProviderError::permanent(
+                "the sealed key is no longer usable",
+            )),
         }
-        None => dispatcher.pay(&order.utility_type, &request).await,
+    } else {
+        match &product {
+            Some(product) => {
+                dispatcher
+                    .pay_for_product(
+                        &product.provider,
+                        product.failover_provider.as_deref(),
+                        &request,
+                    )
+                    .await
+            }
+            None => dispatcher.pay(&order.utility_type, &request).await,
+        }
     };
 
     match response {

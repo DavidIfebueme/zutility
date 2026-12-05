@@ -39,8 +39,9 @@ use catalogue::get_catalogue;
 use docs::{docs_ui, openapi_json};
 use gift_handlers::{cancel_gift, claim_gift, create_gift, get_gift, list_gifts, rotate_gift_code};
 use handlers::{
-    HttpState, alerts, cancel_order, create_order, get_current_rate, get_order, health_live,
-    health_ready, list_utility_variations, metrics, rotate_order_access_token, stream_order,
+    HttpState, alerts, cancel_order, create_order, create_order_intent, dispatch_keys,
+    get_current_rate, get_order, health_live, health_ready, list_utility_variations, metrics,
+    reveal_order, rotate_order_access_token, stream_order, validate_sealed_dispatch,
     validate_utility_reference, validate_utility_reference_legacy, webhook_dtone, webhook_inlomax,
     webhook_remita, webhook_vtpass,
 };
@@ -53,6 +54,7 @@ use waitlist_handlers::{waitlist_join, waitlist_resend, waitlist_stats, waitlist
 
 pub async fn build_router(config: &AppConfig) -> Result<Router, anyhow::Error> {
     let pool = PgPool::connect(&config.database_url).await?;
+    seed_dispatch_key(config, &pool).await;
     let state = build_state(config, None, pool);
     Ok(build_router_from_state(state, true))
 }
@@ -62,8 +64,17 @@ pub async fn build_router_with_rate_cache(
     rate_cache: Option<SharedRateCache>,
     pool: PgPool,
 ) -> Router {
+    seed_dispatch_key(config, &pool).await;
     let state = build_state(config, rate_cache, pool);
     build_router_from_state(state, true)
+}
+
+async fn seed_dispatch_key(config: &AppConfig, pool: &PgPool) {
+    match crate::dispatch::keys::seed_from_config(config, pool).await {
+        Ok(true) => {}
+        Ok(false) => tracing::warn!("sealed dispatch public keys are not configured"),
+        Err(error) => tracing::warn!(error = %error, "sealed dispatch key seeding failed"),
+    }
 }
 
 pub fn build_state(
@@ -154,6 +165,7 @@ fn build_router_with_state_and_limits(state: HttpState, enable_rate_limits: bool
         .route("/api/v1/auth/verify-email", post(verify_email))
         .route("/api/v1/rates/current", get(get_current_rate))
         .route("/api/v1/catalogue", get(get_catalogue))
+        .route("/api/v1/dispatch/keys", get(dispatch_keys))
         .route(
             "/api/v1/utilities/{slug}/variations",
             get(list_utility_variations),
@@ -193,6 +205,8 @@ fn build_router_with_state_and_limits(state: HttpState, enable_rate_limits: bool
     let admin_secret_for_mw = state.admin_secret.clone();
     let protected_routes = Router::new()
         .route("/api/v1/orders/create", post(create_order))
+        .route("/api/v1/orders/intent", post(create_order_intent))
+        .route("/api/v1/dispatch/validate", post(validate_sealed_dispatch))
         .route(
             "/api/v1/utilities/{slug}/validate",
             post(validate_utility_reference).get(validate_utility_reference_legacy),
@@ -233,6 +247,7 @@ fn build_router_with_state_and_limits(state: HttpState, enable_rate_limits: bool
 
     let admin_routes = Router::new()
         .route("/ops/admin/wallet/balance", get(wallet_balance))
+        .route("/ops/orders/{order_id}/reveal", post(reveal_order))
         .with_state(state)
         .layer(middleware::from_fn_with_state(
             admin_secret_for_mw,
@@ -348,6 +363,13 @@ pub fn router_with_pool(pool: Option<PgPool>) -> Router {
         catalogue_max_age_minutes: 1440,
         catalogue_refresh_seconds: 3600,
         dispatch_socket: format!("/tmp/zutility-dispatch-{}.sock", std::process::id()),
+        dispatch_seal_key_file: None,
+        dispatch_attest_key_file: None,
+        dispatch_seal_kid: None,
+        dispatch_seal_grace_keys: None,
+        dispatch_seal_public_key_file: None,
+        dispatch_attest_public_key_file: None,
+        dispatch_key_ttl_days: 90,
         zcash_rpc_mode: crate::config::ZcashRpcMode::Unix,
         zcash_rpc_socket_path: String::from("/var/run/zcashd/zcashd.sock"),
         zcash_rpc_url: String::from("http://127.0.0.1:18232"),
