@@ -154,6 +154,21 @@ impl InlomaxClient {
         Self::new(base_url, api_key, webhook_secret, Duration::from_secs(30))
     }
 
+    pub fn from_webhook_config(config: &AppConfig) -> Result<Self> {
+        let webhook_secret = config
+            .inlomax_webhook_secret
+            .clone()
+            .filter(|_| config.inlomax_api_key.is_some())
+            .context("INLOMAX_WEBHOOK_SECRET is required when INLOMAX_API_KEY is set")?;
+
+        Self::new(
+            String::new(),
+            SecretString::from(String::new()),
+            webhook_secret,
+            Duration::from_secs(1),
+        )
+    }
+
     pub fn request_id_for_order(&self, order_id: Uuid) -> String {
         let prefix = format!(
             "inl-{:04}{:02}{:02}{:02}{:02}{:02}",

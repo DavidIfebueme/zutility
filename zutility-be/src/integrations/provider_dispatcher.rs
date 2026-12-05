@@ -370,34 +370,39 @@ impl ProviderDispatcher {
 
 #[derive(Clone)]
 pub struct WebhookVerifier {
-    clients: ProviderClients,
+    vtpass: VtpassClient,
+    inlomax: Option<InlomaxClient>,
+    dtone: Option<DtoneClient>,
 }
 
 impl WebhookVerifier {
     pub fn new(
         vtpass: VtpassClient,
-        remita: Option<RemitaClient>,
-        remita_collections: Option<RemitaCollectionsClient>,
         inlomax: Option<InlomaxClient>,
         dtone: Option<DtoneClient>,
     ) -> Self {
         Self {
-            clients: ProviderClients::new(vtpass, remita, remita_collections, inlomax, dtone),
+            vtpass,
+            inlomax,
+            dtone,
         }
     }
 
     pub fn from_config(config: &AppConfig) -> Result<Self, ProviderError> {
-        Ok(Self {
-            clients: ProviderClients::from_config(config)?,
-        })
+        let vtpass = VtpassClient::from_webhook_config(config)
+            .map_err(|error| ProviderError::outage(error.to_string()))?;
+        let inlomax = InlomaxClient::from_webhook_config(config).ok();
+        let dtone = DtoneClient::from_webhook_config(config).ok();
+
+        Ok(Self::new(vtpass, inlomax, dtone))
     }
 
     pub fn dtone(&self) -> Option<Arc<DtoneClient>> {
-        self.clients.dtone()
+        self.dtone.clone().map(Arc::new)
     }
 
     pub fn verify_webhook(&self, utility_type: &str, headers: &HeaderMap, body: &[u8]) -> bool {
-        match self.clients.provider_for(utility_type) {
+        match self.provider_for(utility_type) {
             Ok(provider) => provider.verify_webhook(headers, body),
             Err(_) => false,
         }
@@ -408,9 +413,20 @@ impl WebhookVerifier {
         utility_type: &str,
         body: &[u8],
     ) -> Result<ProviderWebhookEvent, ProviderError> {
-        self.clients
-            .provider_for(utility_type)?
-            .parse_webhook_event(body)
+        self.provider_for(utility_type)?.parse_webhook_event(body)
+    }
+
+    fn provider_for(&self, utility_type: &str) -> Result<Arc<dyn UtilityProvider>, ProviderError> {
+        match utility_type {
+            "school_fees" => Err(ProviderError::outage(
+                "remita collections does not accept signed webhooks",
+            )),
+            ut if INLOMAX_UTILITY_TYPES.contains(&ut) => match self.inlomax.clone() {
+                Some(client) => Ok(Arc::new(client) as Arc<dyn UtilityProvider>),
+                None => Ok(Arc::new(self.vtpass.clone()) as Arc<dyn UtilityProvider>),
+            },
+            _ => Ok(Arc::new(self.vtpass.clone()) as Arc<dyn UtilityProvider>),
+        }
     }
 }
 

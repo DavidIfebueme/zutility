@@ -221,13 +221,7 @@ async fn gateway_unavailable_returns_a_transient_provider_error() {
 
 #[tokio::test]
 async fn webhook_verification_works_without_a_running_gateway() {
-    let verifier = WebhookVerifier::new(
-        vtpass(String::from("http://127.0.0.1:1")),
-        None,
-        None,
-        None,
-        None,
-    );
+    let verifier = WebhookVerifier::new(vtpass(String::from("http://127.0.0.1:1")), None, None);
 
     let order_id = Uuid::new_v4();
     let body = serde_json::to_vec(&json!({
