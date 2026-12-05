@@ -370,6 +370,11 @@ function OrderPageContent() {
             <p className="label-xs text-muted">Receipt</p>
             <h1 className="mt-1 text-2xl text-ink">{biller}</h1>
             <p className="num mt-0.5 text-[11px] text-muted">{order.order_id}</p>
+            {order.masked_service_ref && (
+              <p className="num mt-0.5 text-[11px] text-muted">
+                Account {order.masked_service_ref}
+              </p>
+            )}
           </div>
           <div className="flex flex-col items-start gap-1 sm:items-end">
             <span

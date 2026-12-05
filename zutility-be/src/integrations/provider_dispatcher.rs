@@ -159,6 +159,7 @@ impl ProviderClients {
 pub struct ProviderDispatcher {
     clients: ProviderClients,
     metrics: Option<Arc<MetricsRegistry>>,
+    sealed: Option<Arc<crate::dispatch::gateway::SealedGateway>>,
 }
 
 impl ProviderDispatcher {
@@ -172,19 +173,38 @@ impl ProviderDispatcher {
         Self {
             clients: ProviderClients::new(vtpass, remita, remita_collections, inlomax, dtone),
             metrics: None,
+            sealed: None,
         }
     }
 
     pub fn from_config(config: &AppConfig) -> Result<Self, ProviderError> {
+        let sealed = match crate::dispatch::gateway::SealedGateway::from_config(config) {
+            Ok(sealed) => sealed.map(Arc::new),
+            Err(error) => {
+                tracing::warn!(error = %error, "sealed dispatch is disabled");
+                None
+            }
+        };
+
         Ok(Self {
             clients: ProviderClients::from_config(config)?,
             metrics: None,
+            sealed,
         })
     }
 
     pub fn with_metrics(mut self, metrics: Arc<MetricsRegistry>) -> Self {
         self.metrics = Some(metrics);
         self
+    }
+
+    pub fn with_sealed(mut self, sealed: Arc<crate::dispatch::gateway::SealedGateway>) -> Self {
+        self.sealed = Some(sealed);
+        self
+    }
+
+    pub fn sealed(&self) -> Option<Arc<crate::dispatch::gateway::SealedGateway>> {
+        self.sealed.clone()
     }
 
     pub fn clients(&self) -> &ProviderClients {

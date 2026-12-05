@@ -71,8 +71,12 @@ fn default_catalogue_refresh_seconds() -> u64 {
     3600
 }
 
-pub fn default_dispatch_socket() -> String {
+fn default_dispatch_socket() -> String {
     String::from("/run/zutility/dispatch.sock")
+}
+
+fn default_dispatch_key_ttl_days() -> u32 {
+    90
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -119,6 +123,20 @@ pub struct AppConfig {
     pub catalogue_refresh_seconds: u64,
     #[serde(default = "default_dispatch_socket")]
     pub dispatch_socket: String,
+    #[serde(default)]
+    pub dispatch_seal_key_file: Option<String>,
+    #[serde(default)]
+    pub dispatch_attest_key_file: Option<String>,
+    #[serde(default)]
+    pub dispatch_seal_kid: Option<String>,
+    #[serde(default)]
+    pub dispatch_seal_grace_keys: Option<String>,
+    #[serde(default)]
+    pub dispatch_seal_public_key_file: Option<String>,
+    #[serde(default)]
+    pub dispatch_attest_public_key_file: Option<String>,
+    #[serde(default = "default_dispatch_key_ttl_days")]
+    pub dispatch_key_ttl_days: u32,
     pub zcash_rpc_mode: ZcashRpcMode,
     pub zcash_rpc_socket_path: String,
     pub zcash_rpc_url: String,
@@ -193,6 +211,27 @@ impl AppConfig {
         }
         if self.dispatch_socket.trim().is_empty() {
             self.dispatch_socket = default_dispatch_socket();
+        }
+        if self.dispatch_key_ttl_days == 0 {
+            anyhow::bail!("DISPATCH_KEY_TTL_DAYS must be greater than 0");
+        }
+        if self.dispatch_seal_key_file.is_some() != self.dispatch_attest_key_file.is_some() {
+            anyhow::bail!(
+                "DISPATCH_SEAL_KEY_FILE and DISPATCH_ATTEST_KEY_FILE must be set together"
+            );
+        }
+        if self.dispatch_seal_key_file.is_some() && self.dispatch_seal_kid.is_none() {
+            anyhow::bail!("DISPATCH_SEAL_KID is required when the sealing key files are set");
+        }
+        if self.dispatch_seal_public_key_file.is_some()
+            != self.dispatch_attest_public_key_file.is_some()
+        {
+            anyhow::bail!(
+                "DISPATCH_SEAL_PUBLIC_KEY_FILE and DISPATCH_ATTEST_PUBLIC_KEY_FILE must be set together"
+            );
+        }
+        if self.dispatch_seal_public_key_file.is_some() && self.dispatch_seal_kid.is_none() {
+            anyhow::bail!("DISPATCH_SEAL_KID is required when the public key files are set");
         }
         if let Some(ref v) = self.remita_api_key
             && v.expose_secret().trim().is_empty()

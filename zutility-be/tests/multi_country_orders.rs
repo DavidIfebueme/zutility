@@ -700,7 +700,7 @@ async fn a_school_fee_order_ignores_the_client_amount() {
         order.settlement.expect("settlement").amount(),
         Decimal::from(250_000)
     );
-    assert_eq!(order.service_ref, RRR);
+    assert_eq!(order.service_ref.as_deref(), Some(RRR));
 
     clear_test_catalogue(&pool).await;
     sqlx::query("DELETE FROM orders WHERE utility_type = 'school_fees' AND service_ref = $1")
@@ -793,7 +793,7 @@ async fn a_senegal_order_persists_the_xof_settlement() {
     assert_eq!(settlement.amount(), Decimal::from(1000));
     assert_eq!(order.amount_ngn, 1325);
     assert_eq!(order.cost.expect("cost").amount(), Decimal::from(1250));
-    assert_eq!(order.service_ref, "12345678");
+    assert_eq!(order.service_ref.as_deref(), Some("12345678"));
     assert_eq!(order.product_id, Some(product.id));
 
     clear_test_catalogue(&pool).await;
