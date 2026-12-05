@@ -1,8 +1,9 @@
-use std::{io, path::Path};
+use std::{io, path::Path, sync::Arc};
 
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
+    sync::Semaphore,
 };
 
 use crate::integrations::{
@@ -13,6 +14,7 @@ use crate::integrations::{
 use super::protocol::{DispatchRequest, DispatchResponse};
 
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
+const MAX_IN_FLIGHT: usize = 32;
 
 pub async fn bind(socket_path: &Path) -> io::Result<UnixListener> {
     match tokio::fs::remove_file(socket_path).await {
@@ -38,11 +40,17 @@ pub async fn bind(socket_path: &Path) -> io::Result<UnixListener> {
 }
 
 pub async fn serve(listener: UnixListener, dispatcher: ProviderDispatcher) {
+    let permits = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
+
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
+                let Ok(permit) = permits.clone().acquire_owned().await else {
+                    return;
+                };
                 let dispatcher = dispatcher.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     if let Err(error) = handle_connection(stream, dispatcher).await {
                         tracing::warn!(error = %error, "provider gateway connection failed");
                     }
