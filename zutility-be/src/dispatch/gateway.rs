@@ -143,8 +143,12 @@ impl SealedGateway {
         )
         .map_err(|error| ProviderError::permanent(error.to_string()))?;
 
-        self.enforce_velocity(&relay.utility_type, &relay.utility_slug, &normalized)
-            .map_err(ProviderError::outage)?;
+        self.enforce_velocity(
+            &relay.utility_type,
+            &relay.utility_slug,
+            &plaintext.service_ref,
+        )
+        .map_err(ProviderError::outage)?;
 
         let response = dispatcher
             .validate_reference(

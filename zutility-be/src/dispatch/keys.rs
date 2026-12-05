@@ -20,7 +20,7 @@ pub async fn seed_from_config(config: &AppConfig, pool: &PgPool) -> Result<bool,
     let not_before = now - chrono::Duration::minutes(1);
     let not_after = now + chrono::Duration::days(i64::from(config.dispatch_key_ttl_days));
 
-    crate::db::upsert_dispatch_key(
+    let inserted = crate::db::insert_dispatch_key_if_absent(
         pool,
         kid,
         &seal_public_key,
@@ -30,6 +30,26 @@ pub async fn seed_from_config(config: &AppConfig, pool: &PgPool) -> Result<bool,
     )
     .await
     .map_err(|error| SealedError::KeyFile(error.to_string()))?;
+
+    if !inserted {
+        let existing = crate::db::find_dispatch_key(pool, kid)
+            .await
+            .map_err(|error| SealedError::KeyFile(error.to_string()))?
+            .ok_or_else(|| {
+                SealedError::KeyFile(format!("dispatch key {kid} disappeared during seeding"))
+            })?;
+
+        if existing.seal_public_key != seal_public_key
+            || existing.attest_public_key != attest_public_key
+        {
+            return Err(SealedError::KeyFile(format!(
+                "dispatch key {kid} is already published with different material; bump DISPATCH_SEAL_KID"
+            )));
+        }
+
+        tracing::info!(kid, "sealed dispatch key already published");
+        return Ok(true);
+    }
 
     tracing::info!(kid, "published sealed dispatch key");
     Ok(true)
