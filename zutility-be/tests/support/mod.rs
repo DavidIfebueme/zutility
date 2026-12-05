@@ -15,6 +15,51 @@ use zutility_be::integrations::provider_dispatcher::ProviderDispatcher;
 
 static SEED: OnceCell<()> = OnceCell::const_new();
 
+mod secrets {
+    use std::os::unix::fs::PermissionsExt;
+
+    const KEK_B64: &str = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=";
+    const HMAC_B64: &str = "FxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxc=";
+
+    fn key_path(name: &str) -> String {
+        std::env::temp_dir()
+            .join(format!(
+                "zu-support-secret-{name}-{}.key",
+                std::process::id()
+            ))
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn write_key(path: &str, contents: &str) {
+        let _ = std::fs::remove_file(path);
+        std::fs::write(path, contents).expect("write test secret key");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o400))
+            .expect("set test secret key mode");
+    }
+
+    pub fn kek_file() -> String {
+        let path = key_path("kek");
+        write_key(&path, KEK_B64);
+        path
+    }
+
+    pub fn hmac_file() -> String {
+        let path = key_path("hmac");
+        write_key(&path, HMAC_B64);
+        path
+    }
+
+    #[allow(dead_code)]
+    pub fn load() -> zutility_be::domain::secrets::Secrets {
+        zutility_be::domain::secrets::Secrets::from_files(&kek_file(), &hmac_file())
+            .expect("test secrets keys")
+    }
+}
+
+#[allow(unused_imports)]
+pub use secrets::load as load_secrets;
+
 pub struct Session {
     pub jwt: String,
     pub csrf: String,
@@ -126,6 +171,10 @@ pub fn app_config(dtone_base_url: Option<&str>, catalogue_max_age_minutes: u32) 
         dispatch_seal_public_key_file: None,
         dispatch_attest_public_key_file: None,
         dispatch_key_ttl_days: 90,
+        secrets_kek_file: Some(secrets::kek_file()),
+        secrets_hmac_key_file: Some(secrets::hmac_file()),
+        secrets_backfill: false,
+        secrets_retention_days: 30,
         zcash_rpc_mode: ZcashRpcMode::Unix,
         zcash_rpc_socket_path: String::from("/var/run/zcashd/zcashd.sock"),
         zcash_rpc_url: String::from("http://127.0.0.1:18232"),

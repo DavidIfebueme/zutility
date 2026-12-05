@@ -348,6 +348,8 @@ pub async fn create_gift(
         utility_type: utility_type.clone(),
         utility_slug: utility_slug.clone(),
         service_ref: fallback_service_ref.clone().unwrap_or_default(),
+        service_ref_secret: None,
+        service_ref_hmac: None,
         amount_ngn: payload.amount_ngn,
         country_iso2: product.country_iso2.clone(),
         product_id: Some(product.id),
@@ -355,6 +357,7 @@ pub async fn create_gift(
             .map_err(|error| ApiError::bad_request(error.to_string()))?,
         cost_amount: Decimal::from(payload.amount_ngn),
         inputs: std::collections::BTreeMap::new(),
+        inputs_secret: None,
         fulfilment_kind: Some(product.fulfilment_kind.clone()),
         address_type: payload.zec_address_type.clone(),
         zec_amount,
@@ -383,8 +386,9 @@ pub async fn create_gift(
         ));
     }
 
+    let order_id = Uuid::new_v4();
     let (order_id, deposit_address) =
-        db::insert_order_with_claimed_address(&mut tx, &input, network)
+        db::insert_order_with_claimed_address(&mut tx, order_id, &input, network)
             .await
             .map_err(internal_err)?;
     db::set_order_user_id_tx(&mut tx, order_id, auth_user.user_id)
