@@ -664,22 +664,18 @@ pub async fn consume_order_intent_tx(
     row.map(map_order_intent_row).transpose()
 }
 
-pub async fn upsert_dispatch_key(
+pub async fn insert_dispatch_key_if_absent(
     pool: &PgPool,
     kid: &str,
     seal_public_key: &[u8],
     attest_public_key: &[u8],
     not_before: DateTime<Utc>,
     not_after: DateTime<Utc>,
-) -> Result<()> {
-    sqlx::query(
+) -> Result<bool> {
+    let result = sqlx::query(
         "INSERT INTO dispatch_keys (kid, seal_public_key, attest_public_key, not_before, not_after)
          VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (kid) DO UPDATE
-            SET seal_public_key = EXCLUDED.seal_public_key,
-                attest_public_key = EXCLUDED.attest_public_key,
-                not_before = EXCLUDED.not_before,
-                not_after = EXCLUDED.not_after",
+         ON CONFLICT (kid) DO NOTHING",
     )
     .bind(kid)
     .bind(seal_public_key)
@@ -689,7 +685,7 @@ pub async fn upsert_dispatch_key(
     .execute(pool)
     .await?;
 
-    Ok(())
+    Ok(result.rows_affected() > 0)
 }
 
 pub async fn find_dispatch_key(pool: &PgPool, kid: &str) -> Result<Option<DispatchKeyRow>> {
