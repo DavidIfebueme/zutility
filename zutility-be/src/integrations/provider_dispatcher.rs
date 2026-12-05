@@ -2,15 +2,16 @@ use std::sync::Arc;
 
 use axum::http::HeaderMap;
 
+use crate::config::AppConfig;
 use crate::integrations::{
     dtone::DtoneClient,
     inlomax::InlomaxClient,
     remita::RemitaClient,
     remita_collections::RemitaCollectionsClient,
     utility_provider::{
-        ProviderError, ProviderErrorKind, ProviderKind, RequeryResponse, UtilityProvider,
-        UtilityPurchaseRequest, UtilityPurchaseResponse, UtilityVariation, ValidateRefRequest,
-        ValidateRefResponse,
+        ProviderError, ProviderErrorKind, ProviderKind, ProviderWebhookEvent, RequeryResponse,
+        UtilityProvider, UtilityPurchaseRequest, UtilityPurchaseResponse, UtilityVariation,
+        ValidateRefRequest, ValidateRefResponse,
     },
     vtpass::VtpassClient,
 };
@@ -28,16 +29,15 @@ const INLOMAX_UTILITY_TYPES: &[&str] = &[
 ];
 
 #[derive(Clone)]
-pub struct ProviderDispatcher {
+pub struct ProviderClients {
     inlomax: Option<Arc<InlomaxClient>>,
     vtpass: Arc<VtpassClient>,
     remita: Option<Arc<RemitaClient>>,
     remita_collections: Option<Arc<RemitaCollectionsClient>>,
     dtone: Option<Arc<DtoneClient>>,
-    metrics: Option<Arc<MetricsRegistry>>,
 }
 
-impl ProviderDispatcher {
+impl ProviderClients {
     pub fn new(
         vtpass: VtpassClient,
         remita: Option<RemitaClient>,
@@ -51,24 +51,28 @@ impl ProviderDispatcher {
             remita: remita.map(Arc::new),
             remita_collections: remita_collections.map(Arc::new),
             dtone: dtone.map(Arc::new),
-            metrics: None,
         }
     }
 
-    pub fn with_metrics(mut self, metrics: Arc<MetricsRegistry>) -> Self {
-        self.metrics = Some(metrics);
-        self
+    pub fn from_config(config: &AppConfig) -> Result<Self, ProviderError> {
+        let vtpass = VtpassClient::from_config(config)
+            .map_err(|error| ProviderError::outage(error.to_string()))?;
+        let remita = RemitaClient::from_config(config).ok();
+        let remita_collections = RemitaCollectionsClient::from_config(config).ok();
+        let inlomax = InlomaxClient::from_config(config).ok();
+        let dtone = DtoneClient::from_config(config).ok();
+
+        Ok(Self::new(
+            vtpass,
+            remita,
+            remita_collections,
+            inlomax,
+            dtone,
+        ))
     }
 
     pub fn dtone(&self) -> Option<Arc<DtoneClient>> {
         self.dtone.clone()
-    }
-
-    pub fn provider_name_is_known(provider: &str) -> bool {
-        matches!(
-            provider,
-            "inlomax" | "vtpass" | "remita" | "remita_collections" | "dtone"
-        )
     }
 
     pub fn is_configured(&self, provider: &str) -> bool {
@@ -109,6 +113,125 @@ impl ProviderDispatcher {
             other => Err(ProviderError::permanent(format!(
                 "unknown provider {other} for this product"
             ))),
+        }
+    }
+
+    pub fn provider_for(
+        &self,
+        utility_type: &str,
+    ) -> Result<Arc<dyn UtilityProvider>, ProviderError> {
+        match utility_type {
+            "school_fees" => match self.remita_collections.clone() {
+                Some(r) => Ok(r as Arc<dyn UtilityProvider>),
+                None => Err(ProviderError::new(
+                    ProviderErrorKind::Outage,
+                    "Remita Collections is not configured. Set REMITA_COLLECTIONS_BASE_URL and REMITA_COLLECTIONS_SECRET_KEY to enable school fees payments.",
+                )),
+            },
+            ut if INLOMAX_UTILITY_TYPES.contains(&ut) => match self.inlomax.clone() {
+                Some(i) => Ok(i as Arc<dyn UtilityProvider>),
+                None => Ok(self.vtpass.clone() as Arc<dyn UtilityProvider>),
+            },
+            _ => Ok(self.vtpass.clone() as Arc<dyn UtilityProvider>),
+        }
+    }
+
+    pub fn provider_kind_for(&self, utility_type: &str) -> ProviderKind {
+        match utility_type {
+            "school_fees" if self.remita_collections.is_some() => ProviderKind::Remita,
+            ut if INLOMAX_UTILITY_TYPES.contains(&ut) && self.inlomax.is_some() => {
+                ProviderKind::Inlomax
+            }
+            _ => ProviderKind::Vtpass,
+        }
+    }
+
+    pub fn configured_providers(&self) -> Vec<String> {
+        ["inlomax", "vtpass", "remita", "remita_collections", "dtone"]
+            .into_iter()
+            .filter(|provider| self.is_configured(provider))
+            .map(ToOwned::to_owned)
+            .collect()
+    }
+}
+
+#[derive(Clone)]
+pub struct ProviderDispatcher {
+    clients: ProviderClients,
+    metrics: Option<Arc<MetricsRegistry>>,
+}
+
+impl ProviderDispatcher {
+    pub fn new(
+        vtpass: VtpassClient,
+        remita: Option<RemitaClient>,
+        remita_collections: Option<RemitaCollectionsClient>,
+        inlomax: Option<InlomaxClient>,
+        dtone: Option<DtoneClient>,
+    ) -> Self {
+        Self {
+            clients: ProviderClients::new(vtpass, remita, remita_collections, inlomax, dtone),
+            metrics: None,
+        }
+    }
+
+    pub fn from_config(config: &AppConfig) -> Result<Self, ProviderError> {
+        Ok(Self {
+            clients: ProviderClients::from_config(config)?,
+            metrics: None,
+        })
+    }
+
+    pub fn with_metrics(mut self, metrics: Arc<MetricsRegistry>) -> Self {
+        self.metrics = Some(metrics);
+        self
+    }
+
+    pub fn clients(&self) -> &ProviderClients {
+        &self.clients
+    }
+
+    pub fn dtone(&self) -> Option<Arc<DtoneClient>> {
+        self.clients.dtone()
+    }
+
+    pub fn provider_name_is_known(provider: &str) -> bool {
+        matches!(
+            provider,
+            "inlomax" | "vtpass" | "remita" | "remita_collections" | "dtone"
+        )
+    }
+
+    pub fn is_configured(&self, provider: &str) -> bool {
+        self.clients.is_configured(provider)
+    }
+
+    pub fn provider_for_name(
+        &self,
+        provider: &str,
+    ) -> Result<Arc<dyn UtilityProvider>, ProviderError> {
+        self.clients.provider_for_name(provider)
+    }
+
+    pub fn provider_for(
+        &self,
+        utility_type: &str,
+    ) -> Result<Arc<dyn UtilityProvider>, ProviderError> {
+        self.clients.provider_for(utility_type)
+    }
+
+    pub fn provider_kind_for(&self, utility_type: &str) -> ProviderKind {
+        self.clients.provider_kind_for(utility_type)
+    }
+
+    pub fn configured_providers(&self) -> Vec<String> {
+        self.clients.configured_providers()
+    }
+
+    pub async fn render_provider_metrics(&self) -> String {
+        match &self.metrics {
+            Some(metrics) => metrics.render_provider_metrics().await,
+            None => String::new(),
         }
     }
 
@@ -162,49 +285,9 @@ impl ProviderDispatcher {
         result
     }
 
-    pub fn warn_unconfigured_providers(&self, rows: &[(String, Option<String>)]) {
-        for (provider, failover) in rows {
-            if !Self::provider_name_is_known(provider) || !self.is_configured(provider) {
-                tracing::warn!(
-                    provider,
-                    "enabled product resolves to a provider adapter that is not configured"
-                );
-            }
-            if let Some(failover) = failover
-                && (!Self::provider_name_is_known(failover) || !self.is_configured(failover))
-            {
-                tracing::warn!(
-                    provider,
-                    failover,
-                    "enabled product names a failover adapter that is not configured"
-                );
-            }
-        }
-    }
-
     fn record_provider_error(&self, kind: ProviderKind) {
         if let Some(metrics) = self.metrics.as_ref() {
             metrics.record_provider_error(kind.as_label());
-        }
-    }
-
-    pub fn provider_for(
-        &self,
-        utility_type: &str,
-    ) -> Result<Arc<dyn UtilityProvider>, ProviderError> {
-        match utility_type {
-            "school_fees" => match self.remita_collections.clone() {
-                Some(r) => Ok(r as Arc<dyn UtilityProvider>),
-                None => Err(ProviderError::new(
-                    ProviderErrorKind::Outage,
-                    "Remita Collections is not configured. Set REMITA_COLLECTIONS_BASE_URL and REMITA_COLLECTIONS_SECRET_KEY to enable school fees payments.",
-                )),
-            },
-            ut if INLOMAX_UTILITY_TYPES.contains(&ut) => match self.inlomax.clone() {
-                Some(i) => Ok(i as Arc<dyn UtilityProvider>),
-                None => Ok(self.vtpass.clone() as Arc<dyn UtilityProvider>),
-            },
-            _ => Ok(self.vtpass.clone() as Arc<dyn UtilityProvider>),
         }
     }
 
@@ -239,12 +322,12 @@ impl ProviderDispatcher {
         if let Err(ref error) = result {
             self.record_provider_error(provider.kind());
             if matches!(error.kind, ProviderErrorKind::Outage) {
-                if INLOMAX_UTILITY_TYPES.contains(&utility_type) && self.inlomax.is_some() {
+                if INLOMAX_UTILITY_TYPES.contains(&utility_type) && self.clients.inlomax.is_some() {
                     tracing::warn!(error = %error, "inlomax outage, falling back to vtpass");
-                    return self.vtpass.pay(request).await;
+                    return self.clients.vtpass.pay(request).await;
                 }
                 if utility_type == "electricity"
-                    && let Some(ref remita) = self.remita
+                    && let Some(ref remita) = self.clients.remita
                 {
                     tracing::warn!(error = %error, "primary electricity outage, falling back to remita");
                     return remita.pay(request).await;
@@ -283,21 +366,73 @@ impl ProviderDispatcher {
         }
         result
     }
+}
+
+#[derive(Clone)]
+pub struct WebhookVerifier {
+    clients: ProviderClients,
+}
+
+impl WebhookVerifier {
+    pub fn new(
+        vtpass: VtpassClient,
+        remita: Option<RemitaClient>,
+        remita_collections: Option<RemitaCollectionsClient>,
+        inlomax: Option<InlomaxClient>,
+        dtone: Option<DtoneClient>,
+    ) -> Self {
+        Self {
+            clients: ProviderClients::new(vtpass, remita, remita_collections, inlomax, dtone),
+        }
+    }
+
+    pub fn from_config(config: &AppConfig) -> Result<Self, ProviderError> {
+        Ok(Self {
+            clients: ProviderClients::from_config(config)?,
+        })
+    }
+
+    pub fn dtone(&self) -> Option<Arc<DtoneClient>> {
+        self.clients.dtone()
+    }
 
     pub fn verify_webhook(&self, utility_type: &str, headers: &HeaderMap, body: &[u8]) -> bool {
-        match self.provider_for(utility_type) {
-            Ok(p) => p.verify_webhook(headers, body),
+        match self.clients.provider_for(utility_type) {
+            Ok(provider) => provider.verify_webhook(headers, body),
             Err(_) => false,
         }
     }
 
-    pub fn provider_kind_for(&self, utility_type: &str) -> ProviderKind {
-        match utility_type {
-            "school_fees" if self.remita_collections.is_some() => ProviderKind::Remita,
-            ut if INLOMAX_UTILITY_TYPES.contains(&ut) && self.inlomax.is_some() => {
-                ProviderKind::Inlomax
-            }
-            _ => ProviderKind::Vtpass,
+    pub fn parse_webhook_event(
+        &self,
+        utility_type: &str,
+        body: &[u8],
+    ) -> Result<ProviderWebhookEvent, ProviderError> {
+        self.clients
+            .provider_for(utility_type)?
+            .parse_webhook_event(body)
+    }
+}
+
+pub fn warn_unconfigured_providers(rows: &[(String, Option<String>)], configured: &[String]) {
+    for (provider, failover) in rows {
+        if !ProviderDispatcher::provider_name_is_known(provider)
+            || !configured.iter().any(|name| name == provider)
+        {
+            tracing::warn!(
+                provider,
+                "enabled product resolves to a provider adapter that is not configured"
+            );
+        }
+        if let Some(failover) = failover
+            && (!ProviderDispatcher::provider_name_is_known(failover)
+                || !configured.iter().any(|name| name == failover))
+        {
+            tracing::warn!(
+                provider,
+                failover,
+                "enabled product names a failover adapter that is not configured"
+            );
         }
     }
 }

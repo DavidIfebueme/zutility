@@ -8,6 +8,7 @@ use chrono::Utc;
 use reqwest::{Client, Method, StatusCode};
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret, SecretString};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
@@ -134,7 +135,7 @@ pub struct DtoneSettings {
     pub callback_ips: Vec<IpAddr>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DtoneProduct {
     pub id: String,
     pub name: String,
@@ -143,14 +144,14 @@ pub struct DtoneProduct {
     pub raw: Value,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DtoneBalance {
     pub available: Decimal,
     pub holding: Decimal,
     pub credit_limit: Decimal,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DtoneBalanceRow {
     pub unit: String,
     pub balance: DtoneBalance,
@@ -164,7 +165,7 @@ pub struct DtoneCallback {
     pub status: ProviderTxnStatus,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DtoneTransaction {
     pub provider_transaction_id: String,
     pub external_id: Option<String>,

@@ -29,7 +29,8 @@ impl ProviderKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ProviderErrorKind {
     Transient,
     Outage,
@@ -80,14 +81,14 @@ pub struct UtilityVariation {
     pub amount: Option<i64>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ValidateRefRequest {
     pub service_id: String,
     pub billers_code: String,
     pub meter_type: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ValidateRefResponse {
     pub is_valid: bool,
     pub customer_name: Option<String>,
@@ -98,7 +99,7 @@ pub struct ValidateRefResponse {
     pub raw: serde_json::Value,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderContext {
     pub utility_type: String,
     pub service_id: String,
@@ -108,7 +109,7 @@ pub struct ProviderContext {
     pub phone: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UtilityPurchaseRequest {
     pub order_id: Uuid,
     pub request_id: String,

@@ -71,6 +71,10 @@ fn default_catalogue_refresh_seconds() -> u64 {
     3600
 }
 
+pub fn default_dispatch_socket() -> String {
+    String::from("/run/zutility/dispatch.sock")
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct AppConfig {
     pub app_env: AppEnv,
@@ -113,6 +117,8 @@ pub struct AppConfig {
     pub catalogue_max_age_minutes: u32,
     #[serde(default = "default_catalogue_refresh_seconds")]
     pub catalogue_refresh_seconds: u64,
+    #[serde(default = "default_dispatch_socket")]
+    pub dispatch_socket: String,
     pub zcash_rpc_mode: ZcashRpcMode,
     pub zcash_rpc_socket_path: String,
     pub zcash_rpc_url: String,
@@ -184,6 +190,9 @@ impl AppConfig {
             && v.trim().is_empty()
         {
             self.cookie_domain = None;
+        }
+        if self.dispatch_socket.trim().is_empty() {
+            self.dispatch_socket = default_dispatch_socket();
         }
         if let Some(ref v) = self.remita_api_key
             && v.expose_secret().trim().is_empty()
