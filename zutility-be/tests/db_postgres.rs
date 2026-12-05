@@ -69,11 +69,14 @@ async fn atomic_transition_updates_order_and_audit_log() {
     let mut tx = begin_tx(&pool).await.expect("begin tx");
     let (order_id, _deposit_address) = insert_order_with_claimed_address(
         &mut tx,
+        Uuid::new_v4(),
         &CreateOrderInput {
             access_token_hash: String::from("token-hash"),
             utility_type: String::from("airtime"),
             utility_slug: String::from("mtn"),
             service_ref: String::from("08000000000"),
+            service_ref_secret: None,
+            service_ref_hmac: None,
             amount_ngn: 1000,
             country_iso2: String::from("NG"),
             product_id: None,
@@ -81,6 +84,7 @@ async fn atomic_transition_updates_order_and_audit_log() {
                 .expect("naira settlement"),
             cost_amount: Decimal::from(1000),
             inputs: std::collections::BTreeMap::new(),
+            inputs_secret: None,
             fulfilment_kind: None,
             address_type: String::from("shielded"),
             zec_amount: Decimal::new(1, 0),
@@ -154,11 +158,14 @@ async fn guarded_transition_fails_when_current_status_mismatches() {
     let mut tx = begin_tx(&pool).await.expect("begin tx");
     let (order_id, _deposit_address) = insert_order_with_claimed_address(
         &mut tx,
+        Uuid::new_v4(),
         &CreateOrderInput {
             access_token_hash: String::from("token-hash"),
             utility_type: String::from("airtime"),
             utility_slug: String::from("mtn"),
             service_ref: String::from("08011111111"),
+            service_ref_secret: None,
+            service_ref_hmac: None,
             amount_ngn: 1500,
             country_iso2: String::from("NG"),
             product_id: None,
@@ -166,6 +173,7 @@ async fn guarded_transition_fails_when_current_status_mismatches() {
                 .expect("naira settlement"),
             cost_amount: Decimal::from(1500),
             inputs: std::collections::BTreeMap::new(),
+            inputs_secret: None,
             fulfilment_kind: None,
             address_type: String::from("shielded"),
             zec_amount: Decimal::new(1, 0),
@@ -243,11 +251,14 @@ async fn provider_reference_overwrites_the_dispatch_id() -> Result<(), anyhow::E
     let mut tx = begin_tx(&pool).await?;
     let (order_id, _) = insert_order_with_claimed_address(
         &mut tx,
+        Uuid::new_v4(),
         &CreateOrderInput {
             access_token_hash: String::from("token-hash"),
             utility_type: String::from("airtime"),
             utility_slug: String::from("mtn"),
             service_ref: String::from("08000000000"),
+            service_ref_secret: None,
+            service_ref_hmac: None,
             amount_ngn: 1000,
             country_iso2: String::from("NG"),
             product_id: None,
@@ -255,6 +266,7 @@ async fn provider_reference_overwrites_the_dispatch_id() -> Result<(), anyhow::E
                 .expect("naira settlement"),
             cost_amount: Decimal::from(1000),
             inputs: std::collections::BTreeMap::new(),
+            inputs_secret: None,
             fulfilment_kind: None,
             address_type: String::from("shielded"),
             zec_amount: Decimal::new(1, 0),
@@ -287,8 +299,8 @@ async fn provider_reference_overwrites_the_dispatch_id() -> Result<(), anyhow::E
     .await?;
     assert_eq!(stored.as_deref(), Some("INL|PROVIDER"));
 
-    assert!(complete_order(&pool, order_id, Some("token"), Some("INL|PROVIDER")).await?);
-    assert!(!complete_order(&pool, order_id, Some("token"), Some("INL|PROVIDER")).await?);
+    assert!(complete_order(&pool, None, order_id, Some("token"), Some("INL|PROVIDER")).await?);
+    assert!(!complete_order(&pool, None, order_id, Some("token"), Some("INL|PROVIDER")).await?);
 
     let completions = sqlx::query_as::<_, (Option<String>, Option<String>)>(
         "SELECT old_status, new_status FROM audit_log
