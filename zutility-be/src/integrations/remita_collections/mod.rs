@@ -402,14 +402,14 @@ impl UtilityProvider for RemitaCollectionsClient {
         if !details.is_payable() {
             return Err(ProviderError::new(
                 ProviderErrorKind::Permanent,
-                format!("RRR {rrr} is not payable ({})", details.status),
+                format!("the RRR is not payable ({})", details.status),
             ));
         }
         if amount != details.amount {
             return Err(ProviderError::new(
                 ProviderErrorKind::Permanent,
                 format!(
-                    "RRR {rrr} is for {} naira but the order settles {} naira",
+                    "the RRR is for {} naira but the order settles {} naira",
                     details.amount.amount(),
                     amount.amount()
                 ),
@@ -421,8 +421,8 @@ impl UtilityProvider for RemitaCollectionsClient {
             .await?;
 
         Ok(UtilityPurchaseResponse {
-            provider_reference: rrr.clone(),
-            provider_request_id: rrr.clone(),
+            provider_reference: payment_identifier.clone(),
+            provider_request_id: payment_identifier.clone(),
             status,
             token: Some(rrr.clone()),
             raw: json!({
@@ -451,10 +451,7 @@ impl UtilityProvider for RemitaCollectionsClient {
         let transaction = self.transaction_state(transaction_key).await?;
 
         Ok(RequeryResponse {
-            provider_request_id: transaction
-                .rrr
-                .clone()
-                .unwrap_or_else(|| transaction_key.to_owned()),
+            provider_request_id: transaction_key.to_owned(),
             status: transaction.transaction_status(),
             token: transaction.rrr,
             raw: transaction.raw,

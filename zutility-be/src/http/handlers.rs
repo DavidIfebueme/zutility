@@ -27,6 +27,7 @@ use crate::{
     domain::order::{OrderStatus, OrderStatusTransition},
     domain::pricing,
     domain::privacy,
+    domain::secrets::{SecretField, Secrets},
     domain::service_ref,
     http::auth,
     http::mw::AuthenticatedUser,
@@ -56,12 +57,36 @@ use super::{
 
 pub(crate) const DEFAULT_COUNTRY_ISO2: &str = "NG";
 
+fn load_secrets(config: &AppConfig) -> Option<Arc<crate::domain::secrets::Secrets>> {
+    let (Some(kek_path), Some(hmac_path)) = (
+        config.secrets_kek_file.as_deref(),
+        config.secrets_hmac_key_file.as_deref(),
+    ) else {
+        tracing::warn!(
+            "SECRETS_KEK_FILE and SECRETS_HMAC_KEY_FILE are not set — school fee orders will be refused and delivery tokens stay plaintext"
+        );
+        return None;
+    };
+
+    match crate::domain::secrets::Secrets::from_files(kek_path, hmac_path) {
+        Ok(secrets) => {
+            tracing::info!("at-rest secrets keys loaded");
+            Some(Arc::new(secrets))
+        }
+        Err(error) => {
+            tracing::error!(error = %error, "at-rest secrets keys could not be loaded");
+            None
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct HttpState {
     pub order_token_hmac_secret: secrecy::SecretString,
     pub order_expiry_minutes: i64,
     pub rate_lock_minutes: i64,
     pub pool: PgPool,
+    pub secrets: Option<Arc<crate::domain::secrets::Secrets>>,
     pub ws_hub: WsHub,
     pub rate_cache: SharedRateCache,
     pub service_ref_velocity: Arc<RwLock<HashMap<String, Vec<chrono::DateTime<Utc>>>>>,
@@ -102,6 +127,7 @@ impl HttpState {
             order_expiry_minutes,
             rate_lock_minutes,
             pool,
+            secrets: None,
             ws_hub: WsHub::new(),
             rate_cache: new_shared_rate_cache(default_current_rate()),
             service_ref_velocity: Arc::new(RwLock::new(HashMap::new())),
@@ -137,6 +163,8 @@ impl HttpState {
         self.required_confs_transparent = config.required_confs_transparent;
         self.required_confs_shielded = config.required_confs_shielded;
         self.catalogue_max_age_minutes = config.catalogue_max_age_minutes;
+
+        self.secrets = load_secrets(config);
 
         self.dispatch_client = Some(DispatchClient::new(config.dispatch_socket.clone()));
 
@@ -235,14 +263,48 @@ pub async fn create_order(
 
     enforce_service_ref_velocity(&state, &payload).await?;
 
-    if payload.utility_type == "school_fees"
-        && db::active_school_fee_order_exists(&state.pool, payload.service_ref.trim())
+    let order_id = Uuid::new_v4();
+    let mut service_ref_secret: Option<Vec<u8>> = None;
+    let mut service_ref_hmac: Option<Vec<u8>> = None;
+    let mut inputs_secret: Option<Vec<u8>> = None;
+
+    if payload.utility_type == "school_fees" {
+        let Some(secrets) = state.secrets.as_deref() else {
+            return Err(ApiError::service_unavailable(
+                "school fees are temporarily unavailable",
+            ));
+        };
+
+        let trimmed = payload.service_ref.trim();
+        let hmac = secrets.blind_index(trimmed);
+
+        if db::active_school_fee_order_exists(&state.pool, &hmac, trimmed)
             .await
             .map_err(internal_err)?
-    {
-        return Err(ApiError::conflict(
-            "an open order already exists for this RRR",
-        ));
+        {
+            return Err(ApiError::conflict(
+                "an open order already exists for this RRR",
+            ));
+        }
+
+        service_ref_secret = Some(
+            secrets
+                .seal(order_id, SecretField::ServiceRef, trimmed.as_bytes())
+                .map_err(internal_err)?,
+        );
+        service_ref_hmac = Some(hmac.to_vec());
+
+        if !payload.inputs.is_empty() {
+            inputs_secret = Some(
+                secrets
+                    .seal(
+                        order_id,
+                        SecretField::Inputs,
+                        &serde_json::to_vec(&payload.inputs).map_err(internal_err)?,
+                    )
+                    .map_err(internal_err)?,
+            );
+        }
     }
 
     let terms = resolved.product.terms();
@@ -299,12 +361,15 @@ pub async fn create_order(
         utility_type: payload.utility_type.clone(),
         utility_slug: payload.utility_slug.clone(),
         service_ref: payload.service_ref.trim().to_owned(),
+        service_ref_secret,
+        service_ref_hmac,
         amount_ngn: priced.amount_ngn,
         country_iso2: resolved.product.country_iso2.clone(),
         product_id: Some(resolved.product.id),
         settlement,
         cost_amount: priced.cost_amount,
         inputs: payload.inputs.clone(),
+        inputs_secret,
         fulfilment_kind: Some(resolved.product.fulfilment_kind.clone()),
         address_type: payload.zec_address_type.clone(),
         zec_amount,
@@ -325,7 +390,7 @@ pub async fn create_order(
     let network = state.zcash_network.as_str();
     let mut tx = db::begin_tx(&state.pool).await.map_err(internal_err)?;
     let (order_id, deposit_address) =
-        db::insert_order_with_claimed_address(&mut tx, &input, network)
+        db::insert_order_with_claimed_address(&mut tx, order_id, &input, network)
             .await
             .map_err(|error| {
                 if is_school_fee_rrr_conflict(&error) {
@@ -735,6 +800,25 @@ async fn create_sealed_order(
         state.required_confs_transparent
     };
 
+    let order_id = Uuid::new_v4();
+    let masked_customer_name_secret = if masked_name.is_empty() {
+        None
+    } else {
+        let secrets = state
+            .secrets
+            .as_deref()
+            .ok_or_else(|| ApiError::service_unavailable("orders are unavailable right now"))?;
+        Some(
+            secrets
+                .seal(
+                    order_id,
+                    SecretField::MaskedCustomerName,
+                    masked_name.as_bytes(),
+                )
+                .map_err(internal_err)?,
+        )
+    };
+
     let input = db::SealedOrderInput {
         access_token_hash,
         intent_id: intent.id,
@@ -762,6 +846,7 @@ async fn create_sealed_order(
         variation_code: intent.variation_code.clone(),
         masked_service_ref: masked_ref.to_owned(),
         masked_customer_name: (!masked_name.is_empty()).then(|| masked_name.to_owned()),
+        masked_customer_name_secret,
         sealed_blob: blob,
         sealed_kid: kid.to_owned(),
         sealed_aad,
@@ -776,7 +861,7 @@ async fn create_sealed_order(
         return Err(ApiError::conflict("intent has already been used"));
     };
     let (order_id, deposit_address) =
-        db::insert_sealed_order_with_claimed_address(&mut tx, &input, network)
+        db::insert_sealed_order_with_claimed_address(&mut tx, order_id, &input, network)
             .await
             .map_err(internal_err)?;
     db::set_order_user_id_tx(&mut tx, order_id, auth_user.user_id)
@@ -845,13 +930,15 @@ pub async fn reveal_order(
                 .map_err(sealed_error)?;
             (revealed.service_ref, revealed.inputs)
         }
-        _ => (
-            order
-                .service_ref
-                .clone()
-                .ok_or_else(|| ApiError::not_found("no reference stored"))?,
-            order.inputs.clone(),
-        ),
+        _ => {
+            let secrets = state.secrets.as_deref();
+            let service_ref = order
+                .open_service_ref(secrets)
+                .map_err(internal_err)?
+                .ok_or_else(|| ApiError::not_found("no reference stored"))?;
+            let inputs = order.open_inputs(secrets).map_err(internal_err)?;
+            (service_ref, inputs)
+        }
     };
 
     db::record_order_audit(
@@ -1208,6 +1295,14 @@ pub async fn get_order(
     }
 
     let status = order.status().map_err(internal_err)?;
+    let secrets = state.secrets.as_deref();
+
+    let service_ref = open_or_none(order.id, "service_ref", order.open_service_ref(secrets));
+    let delivery_token = open_or_none(
+        order.id,
+        "delivery_token",
+        order.open_delivery_token(secrets),
+    );
 
     let display = display_money(
         &state,
@@ -1227,8 +1322,8 @@ pub async fn get_order(
             .map(|value| value.round_dp(8).to_string()),
         utility_type: order.utility_type,
         utility_slug: order.utility_slug,
-        service_ref: order.service_ref,
-        masked_service_ref: order.masked_service_ref,
+        service_ref,
+        masked_service_ref: order.masked_service_ref.clone(),
         amount_ngn: order.amount_ngn,
         zec_amount: order.zec_amount.round_dp(8).to_string(),
         deposit_address: order.deposit_address.clone(),
@@ -1240,7 +1335,7 @@ pub async fn get_order(
         address_type: order.address_type.clone(),
         expires_at: order.expires_at,
         completed_at: order.completed_at,
-        delivery_token: order.delivery_token,
+        delivery_token,
         failure_code: order.failure_code,
         failure_message: order.failure_message,
         receipt_url: order
@@ -1383,7 +1478,8 @@ pub async fn stream_order(
     }
 
     let hub = state.ws_hub.clone();
-    let initial_event = map_status_to_event(&order);
+    let secrets = state.secrets.as_deref();
+    let initial_event = map_status_to_event(&order, secrets);
 
     Ok(ws.on_upgrade(move |socket| ws::serve_connection(hub, order_id, socket, initial_event)))
 }
@@ -1797,7 +1893,7 @@ fn order_matches_user(order: &OrderRow, user: &crate::http::mw::AuthenticatedUse
     order.user_id == Some(user.user_id)
 }
 
-fn map_status_to_event(order: &OrderRow) -> Option<WsOrderEvent> {
+fn map_status_to_event(order: &OrderRow, secrets: Option<&Secrets>) -> Option<WsOrderEvent> {
     match order.status().ok()? {
         OrderStatus::AwaitingPayment => None,
         OrderStatus::PaymentDetected => Some(WsOrderEvent::PaymentDetected {
@@ -1810,7 +1906,11 @@ fn map_status_to_event(order: &OrderRow) -> Option<WsOrderEvent> {
         OrderStatus::AwaitingClaim => Some(WsOrderEvent::AwaitingClaim),
         OrderStatus::UtilityDispatching => Some(WsOrderEvent::Dispatching),
         OrderStatus::Completed => Some(WsOrderEvent::Completed {
-            delivery_token: order.delivery_token.clone(),
+            delivery_token: open_or_none(
+                order.id,
+                "delivery_token",
+                order.open_delivery_token(secrets),
+            ),
             reference: order.id.to_string(),
         }),
         OrderStatus::Expired => Some(WsOrderEvent::Expired),
@@ -1828,6 +1928,25 @@ fn map_status_to_event(order: &OrderRow) -> Option<WsOrderEvent> {
 fn internal_err(error: impl std::fmt::Display) -> ApiError {
     tracing::error!(error = %error, "internal error");
     ApiError::internal("something went wrong on our side. Try again.")
+}
+
+fn open_or_none(
+    order_id: Uuid,
+    field: &str,
+    value: anyhow::Result<Option<String>>,
+) -> Option<String> {
+    match value {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::error!(
+                order_id = %order_id,
+                field,
+                error = %error,
+                "a sealed order field could not be opened"
+            );
+            None
+        }
+    }
 }
 
 fn remita_lookup_error(error: ProviderError) -> ApiError {
@@ -1865,7 +1984,7 @@ fn is_school_fee_rrr_conflict(error: &anyhow::Error) -> bool {
         .and_then(|error| match error {
             sqlx::Error::Database(database) => database
                 .constraint()
-                .map(|name| name == "ux_orders_active_school_fee_rrr"),
+                .map(|name| name == "ux_orders_active_school_fee_hmac"),
             _ => None,
         })
         .unwrap_or(false)
@@ -1911,6 +2030,7 @@ pub async fn webhook_inlomax(
         ProviderTxnStatus::Delivered => {
             match db::complete_order(
                 &state.pool,
+                state.secrets.as_deref(),
                 order_id,
                 event.token.as_deref(),
                 Some(event.provider_request_id.as_str()),
@@ -2001,6 +2121,7 @@ pub async fn webhook_vtpass(
         ProviderTxnStatus::Delivered => {
             match db::complete_order(
                 &state.pool,
+                state.secrets.as_deref(),
                 order_id,
                 event.token.as_deref(),
                 Some(event.provider_request_id.as_str()),
@@ -2171,6 +2292,7 @@ pub async fn webhook_dtone(
     let mut tx = db::begin_tx(&state.pool).await.map_err(internal_err)?;
     let outcome = db::record_webhook_and_transition(
         &mut tx,
+        state.secrets.as_deref(),
         crate::integrations::dtone::PROVIDER_NAME,
         &event_key,
         order.id,
@@ -2314,10 +2436,15 @@ pub async fn webhook_remita(
             continue;
         };
 
-        let Some(order) = db::find_order_by_provider_reference(&state.pool, rrr)
+        let hmac = state
+            .secrets
+            .as_deref()
+            .map(|secrets| secrets.blind_index(rrr).to_vec());
+        let Some(order) = db::find_school_fee_order_by_rrr(&state.pool, hmac.as_deref(), rrr)
             .await
             .map_err(internal_err)?
         else {
+            tracing::warn!("remita webhook rrr does not match any school fee order");
             continue;
         };
 
@@ -2374,7 +2501,7 @@ pub async fn webhook_remita(
                 "utility_dispatching",
                 "flagged_for_review",
                 "provider_paid_without_acceptance",
-                serde_json::json!({ "rrr": rrr, "source": "webhook" }),
+                serde_json::json!({ "source": "webhook" }),
             )
             .await
             .map_err(internal_err)?;
@@ -2396,11 +2523,17 @@ pub async fn webhook_remita(
         }
 
         let completed = if order.status == "flagged_for_review" {
-            db::complete_flagged_school_fee_order(&state.pool, order.id, token, Some(rrr))
-                .await
-                .map_err(internal_err)?
+            db::complete_flagged_school_fee_order(
+                &state.pool,
+                state.secrets.as_deref(),
+                order.id,
+                token,
+                None,
+            )
+            .await
+            .map_err(internal_err)?
         } else {
-            db::complete_order(&state.pool, order.id, token, Some(rrr))
+            db::complete_order(&state.pool, state.secrets.as_deref(), order.id, token, None)
                 .await
                 .map_err(internal_err)?
         };
@@ -2687,8 +2820,11 @@ mod tests {
             utility_type: String::from("airtime"),
             utility_slug: String::from("mtn"),
             service_ref: Some(String::new()),
+            service_ref_secret: None,
+            service_ref_hmac: None,
             masked_service_ref: None,
             masked_customer_name: None,
+            masked_customer_name_secret: None,
             sealed_blob: None,
             sealed_kid: None,
             sealed_aad: None,
@@ -2721,19 +2857,22 @@ mod tests {
             completed_at: None,
             vtpass_request_id: None,
             delivery_token: None,
+            delivery_token_secret: None,
             ip_hash: None,
             metadata: serde_json::json!({}),
             variation_code: None,
             provider: None,
             customer_name: None,
             user_id: None,
+            inputs_secret: None,
+            secrets_shredded_at: None,
         }
     }
 
     #[test]
     fn maps_a_reversed_order_to_a_reversed_event() {
         assert_eq!(
-            map_status_to_event(&order_with_status(OrderStatus::Reversed)),
+            map_status_to_event(&order_with_status(OrderStatus::Reversed), None),
             Some(WsOrderEvent::Reversed)
         );
     }
@@ -2755,17 +2894,17 @@ mod tests {
     #[test]
     fn maps_flagged_and_cancelled_statuses_to_initial_events() {
         assert_eq!(
-            map_status_to_event(&order_with_status(OrderStatus::FlaggedForReview)),
+            map_status_to_event(&order_with_status(OrderStatus::FlaggedForReview), None),
             Some(WsOrderEvent::Flagged {
                 reason: String::from("flagged_for_review"),
             })
         );
         assert_eq!(
-            map_status_to_event(&order_with_status(OrderStatus::Cancelled)),
+            map_status_to_event(&order_with_status(OrderStatus::Cancelled), None),
             Some(WsOrderEvent::Cancelled)
         );
         assert_eq!(
-            map_status_to_event(&order_with_status(OrderStatus::AwaitingPayment)),
+            map_status_to_event(&order_with_status(OrderStatus::AwaitingPayment), None),
             None
         );
     }

@@ -31,7 +31,7 @@ use crate::{
     },
     jobs::{
         address_pool::AddressPoolManager, catalogue_refresher::CatalogueRefresher,
-        rate_refresher::RateRefresher,
+        rate_refresher::RateRefresher, secrets_maintenance,
     },
     ws::WsOrderEvent,
 };
@@ -44,7 +44,8 @@ pub fn start_background_workers(state: HttpState, config: AppConfig, pool: PgPoo
     start_rate_refresher(state.clone(), config.clone(), pool.clone());
     start_catalogue_refresher(state.clone(), config.clone(), pool.clone());
     start_order_orchestrator(state.clone(), pool.clone());
-    start_address_pool_refill(state, config, pool);
+    start_address_pool_refill(state.clone(), config.clone(), pool.clone());
+    start_secrets_maintenance(state, config, pool);
 }
 
 pub fn start_http_heartbeat(state: &HttpState) {
@@ -725,6 +726,7 @@ async fn detect_payment_and_progress(
 }
 
 pub fn purchase_request_for(
+    secrets: Option<&crate::domain::secrets::Secrets>,
     order: &db::OrderRow,
     product: Option<&db::ProductRow>,
     variation: Option<&db::ProductVariationRow>,
@@ -734,6 +736,9 @@ pub fn purchase_request_for(
         .map(|variation| variation.provider_product_id.clone())
         .or_else(|| product.map(|product| product.provider_product_id.clone()))
         .unwrap_or_default();
+
+    let service_ref = order.open_service_ref(secrets)?;
+    let inputs = order.open_inputs(secrets)?;
 
     let metadata = match product {
         Some(product) => serde_json::json!({
@@ -755,20 +760,20 @@ pub fn purchase_request_for(
         context: ProviderContext {
             utility_type: order.utility_type.clone(),
             service_id: order.utility_slug.clone(),
-            billers_code: order.service_ref.clone().unwrap_or_default(),
+            billers_code: service_ref.clone().unwrap_or_default(),
             variation_code: order.variation_code.clone(),
             meter_type: order
                 .metadata
                 .get("meter_type")
                 .and_then(serde_json::Value::as_str)
                 .map(ToOwned::to_owned),
-            phone: order.service_ref.clone(),
+            phone: service_ref,
         },
         cost_ngn: order.cost()?,
         settlement: order.settlement()?,
         product_id,
         external_id: order.id.to_string(),
-        inputs: order.inputs.clone(),
+        inputs,
         metadata,
         zec_amount: order.zec_amount,
     })
@@ -793,13 +798,15 @@ async fn load_order_product(
 
 fn minor_units(money: crate::domain::money::Money) -> i64 {
     let factor = Decimal::from(10u64.pow(money.currency().exponent()));
-    (money.amount() * factor).round().to_i64().unwrap_or(i64::MAX)
+    (money.amount() * factor)
+        .round()
+        .to_i64()
+        .unwrap_or(i64::MAX)
 }
 
 fn request_id_for(order: &db::OrderRow, provider_name: &str) -> String {
     match provider_name {
-        DTONE_PROVIDER_NAME => order.id.to_string(),
-        "remita" | "remita_collections" => order.service_ref.clone().unwrap_or_default(),
+        DTONE_PROVIDER_NAME | "remita" | "remita_collections" => order.id.to_string(),
         "inlomax" => format!("inl-{}", order.id.as_simple()),
         _ => format!("vp-{}", order.id.as_simple()),
     }
@@ -852,7 +859,13 @@ async fn dispatch_utility(
         serde_json::json!({ "utility_slug": order.utility_slug }),
     );
 
-    let request = purchase_request_for(order, product.as_ref(), variation.as_ref(), &request_id)?;
+    let request = purchase_request_for(
+        state.secrets.as_deref(),
+        order,
+        product.as_ref(),
+        variation.as_ref(),
+        &request_id,
+    )?;
 
     let response = if let (Some(blob), Some(aad), Some(kid)) =
         (&order.sealed_blob, &order.sealed_aad, &order.sealed_kid)
@@ -893,20 +906,21 @@ async fn dispatch_utility(
                     enc: sealed::encode_base64(enc),
                     ciphertext: sealed::encode_base64(ciphertext),
                 };
-                dispatcher
-                    .sealed_purchase(&relay)
-                    .await
-                    .map(|result| crate::integrations::utility_provider::UtilityPurchaseResponse {
+                dispatcher.sealed_purchase(&relay).await.map(|result| {
+                    crate::integrations::utility_provider::UtilityPurchaseResponse {
                         provider_reference: result.provider_reference,
                         provider_request_id: result.provider_request_id,
                         status: result.status,
                         token: result.token,
                         raw: serde_json::json!({ "safe_message": result.safe_message }),
-                    })
+                    }
+                })
             }
-            _ => Err(crate::integrations::utility_provider::ProviderError::permanent(
-                "the sealed key is no longer usable",
-            )),
+            _ => Err(
+                crate::integrations::utility_provider::ProviderError::permanent(
+                    "the sealed key is no longer usable",
+                ),
+            ),
         }
     } else {
         match &product {
@@ -1302,7 +1316,15 @@ async fn complete_order(
     delivery_token: Option<&str>,
     vtpass_request_id: Option<&str>,
 ) {
-    match db::complete_order(pool, order_id, delivery_token, vtpass_request_id).await {
+    match db::complete_order(
+        pool,
+        state.secrets.as_deref(),
+        order_id,
+        delivery_token,
+        vtpass_request_id,
+    )
+    .await
+    {
         Ok(true) => {}
         Ok(false) => {
             tracing::warn!(order_id = %order_id, "complete_order matched no dispatching order");
@@ -1376,6 +1398,62 @@ async fn fail_order(state: &HttpState, pool: &PgPool, order_id: Uuid, reason: &s
             serde_json::json!({ "utility_slug": order.utility_slug, "reason": reason }),
         );
     }
+}
+
+fn start_secrets_maintenance(state: HttpState, config: AppConfig, pool: PgPool) {
+    let jobs = state.observability.jobs();
+    let Some(secrets) = state.secrets.clone() else {
+        tracing::warn!(
+            "at-rest secrets keys are not configured — backfill and retention jobs are disabled"
+        );
+        return;
+    };
+
+    let backfill = if config.secrets_backfill {
+        Some(secrets_maintenance::SecretsBackfill::new(200))
+    } else {
+        None
+    };
+    let retention =
+        secrets_maintenance::SecretsRetention::new(config.secrets_retention_days.max(1));
+
+    tokio::spawn(async move {
+        let mut backfill_ticker = interval(Duration::from_secs(60));
+        backfill_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut retention_ticker = interval(Duration::from_secs(600));
+        retention_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+        loop {
+            tokio::select! {
+                _ = backfill_ticker.tick() => {
+                    jobs.mark_alive("secrets_backfill");
+                    if let Some(backfill) = &backfill {
+                        match backfill.run_once(&pool, &secrets).await {
+                            Ok(0) => {}
+                            Ok(converted) => {
+                                tracing::info!(converted, "school fee secrets backfill batch finished");
+                            }
+                            Err(error) => {
+                                tracing::warn!(error = %error, "school fee secrets backfill failed");
+                            }
+                        }
+                    }
+                }
+                _ = retention_ticker.tick() => {
+                    jobs.mark_alive("secrets_retention");
+                    match retention.run_once(&pool).await {
+                        Ok(0) => {}
+                        Ok(shredded) => {
+                            tracing::info!(shredded, "past-dispute-window orders were shredded");
+                        }
+                        Err(error) => {
+                            tracing::warn!(error = %error, "secrets retention failed");
+                        }
+                    }
+                }
+            }
+        }
+    });
 }
 
 fn start_address_pool_refill(state: HttpState, _config: AppConfig, pool: PgPool) {

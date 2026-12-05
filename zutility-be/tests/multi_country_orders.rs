@@ -700,11 +700,25 @@ async fn a_school_fee_order_ignores_the_client_amount() {
         order.settlement.expect("settlement").amount(),
         Decimal::from(250_000)
     );
-    assert_eq!(order.service_ref.as_deref(), Some(RRR));
+    assert_eq!(order.service_ref, None);
+    assert!(order.service_ref_secret.is_some());
+
+    let secrets = support::load_secrets();
+    assert_eq!(
+        order
+            .open_service_ref(Some(&secrets))
+            .expect("open service ref")
+            .as_deref(),
+        Some(RRR)
+    );
+    assert_eq!(
+        order.service_ref_hmac.as_deref(),
+        Some(secrets.blind_index(RRR).as_slice())
+    );
 
     clear_test_catalogue(&pool).await;
-    sqlx::query("DELETE FROM orders WHERE utility_type = 'school_fees' AND service_ref = $1")
-        .bind(RRR)
+    sqlx::query("DELETE FROM orders WHERE utility_type = 'school_fees' AND service_ref_hmac = $1")
+        .bind(secrets.blind_index(RRR).as_slice())
         .execute(&pool)
         .await
         .expect("clear school fee order");
@@ -884,6 +898,7 @@ async fn two_field_inputs_survive_create_and_dispatch() {
         .expect("variation lookup");
 
     let request = runtime::purchase_request_for(
+        None,
         &order,
         Some(&stored_product),
         variation.as_ref(),
@@ -1014,7 +1029,7 @@ async fn completed_to_reversed_and_failed_to_completed_use_the_database_function
 
     let second = seed_order(&pool, "mc-retry", "failed").await;
     assert!(
-        db::complete_order(&pool, second, Some("pin"), Some("reference"))
+        db::complete_order(&pool, None, second, Some("pin"), Some("reference"))
             .await
             .expect("complete")
     );
