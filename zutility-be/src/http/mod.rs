@@ -41,7 +41,8 @@ use gift_handlers::{cancel_gift, claim_gift, create_gift, get_gift, list_gifts, 
 use handlers::{
     HttpState, alerts, cancel_order, create_order, get_current_rate, get_order, health_live,
     health_ready, list_utility_variations, metrics, rotate_order_access_token, stream_order,
-    validate_utility_reference, webhook_dtone, webhook_inlomax, webhook_remita, webhook_vtpass,
+    validate_utility_reference, validate_utility_reference_legacy, webhook_dtone, webhook_inlomax,
+    webhook_remita, webhook_vtpass,
 };
 use notification_handlers::{
     get_unread_count, list_notifications, mark_all_notifications_read, mark_notification_read,
@@ -194,7 +195,7 @@ fn build_router_with_state_and_limits(state: HttpState, enable_rate_limits: bool
         .route("/api/v1/orders/create", post(create_order))
         .route(
             "/api/v1/utilities/{slug}/validate",
-            post(validate_utility_reference),
+            post(validate_utility_reference).get(validate_utility_reference_legacy),
         )
         .route("/api/v1/orders/{order_id}", get(get_order))
         .route("/api/v1/orders/{order_id}/stream", get(stream_order))

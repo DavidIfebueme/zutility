@@ -46,8 +46,9 @@ use super::{
     error::ApiError,
     types::{
         CancelOrderResponse, CreateOrderRequest, CreateOrderResponse, CurrencyQuery, DisplayMoney,
-        FxQuoteResponse, MoneyDto, OrderAccessTokenResponse, OrderStatusResponse, OrderTokenQuery,
-        RateResponse, UtilityValidateResponse, UtilityVariationItem, ValidateUtilityRequest,
+        FxQuoteResponse, LegacyValidateQuery, MoneyDto, OrderAccessTokenResponse,
+        OrderStatusResponse, OrderTokenQuery, RateResponse, UtilityValidateResponse,
+        UtilityVariationItem, ValidateUtilityRequest,
     },
 };
 
@@ -900,7 +901,35 @@ pub async fn validate_utility_reference(
     State(state): State<HttpState>,
     Json(payload): Json<ValidateUtilityRequest>,
 ) -> Result<Json<UtilityValidateResponse>, ApiError> {
-    enforce_validate_velocity(&state, auth.user_id).await?;
+    validate_reference_core(&state, auth.user_id, slug, payload).await
+}
+
+pub async fn validate_utility_reference_legacy(
+    Path(slug): Path<String>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    State(state): State<HttpState>,
+    Query(query): Query<LegacyValidateQuery>,
+) -> Result<Json<UtilityValidateResponse>, ApiError> {
+    validate_reference_core(
+        &state,
+        auth.user_id,
+        slug,
+        ValidateUtilityRequest {
+            reference: query.reference,
+            meter_type: query.meter_type,
+            currency: query.currency,
+        },
+    )
+    .await
+}
+
+async fn validate_reference_core(
+    state: &HttpState,
+    user_id: Uuid,
+    slug: String,
+    payload: ValidateUtilityRequest,
+) -> Result<Json<UtilityValidateResponse>, ApiError> {
+    enforce_validate_velocity(state, user_id).await?;
 
     if payload.reference.trim().is_empty() {
         return Err(ApiError::bad_request("reference is required"));
@@ -934,7 +963,7 @@ pub async fn validate_utility_reference(
                 let amount_ngn =
                     settlement.and_then(|settlement| settlement.amount().ceil().to_i64());
                 let display =
-                    display_money(&state, None, payload.currency.as_deref(), settlement).await;
+                    display_money(state, None, payload.currency.as_deref(), settlement).await;
 
                 return Ok(Json(UtilityValidateResponse {
                     valid: response.is_valid,
@@ -958,7 +987,7 @@ pub async fn validate_utility_reference(
     }
 
     let valid = !utility_type.is_empty();
-    let display = display_money(&state, None, payload.currency.as_deref(), None).await;
+    let display = display_money(state, None, payload.currency.as_deref(), None).await;
 
     Ok(Json(UtilityValidateResponse {
         valid,
