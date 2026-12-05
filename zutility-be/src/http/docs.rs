@@ -10,6 +10,7 @@ use crate::{
         types::{
             CancelOrderResponse, CreateOrderRequest, CreateOrderResponse, DisplayMoney,
             FxQuoteResponse, MoneyDto, OrderStatusResponse, RateResponse, UtilityValidateResponse,
+            ValidateUtilityRequest,
         },
     },
 };
@@ -33,6 +34,7 @@ use crate::{
             CancelOrderResponse,
             RateResponse,
             UtilityValidateResponse,
+            ValidateUtilityRequest,
             DisplayMoney,
             FxQuoteResponse,
             MoneyDto,
