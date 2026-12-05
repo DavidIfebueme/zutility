@@ -173,8 +173,20 @@ async fn user_currency_round_trips_through_every_query() {
 fn conversion_returns_none_instead_of_panicking_on_an_overflowing_rate() {
     let ngn = Money::from_ngn_whole(1000).expect("naira");
     let tiny = Decimal::new(1, 28);
+    assert_eq!(ngn.display_in(CurrencyCode::Xof, tiny, Decimal::ONE), None);
+}
+
+#[test]
+fn deserialize_goes_through_the_validating_constructor() {
+    let negative = serde_json::from_str::<Money>(r#"{"currency":"NGN","amount":"-1"}"#);
+    assert!(negative.is_err());
+
+    let too_precise = serde_json::from_str::<Money>(r#"{"currency":"NGN","amount":"1.001"}"#);
+    assert!(too_precise.is_err());
+
+    let valid = serde_json::from_str::<Money>(r#"{"currency":"NGN","amount":"261.25"}"#);
     assert_eq!(
-        ngn.display_in(CurrencyCode::Xof, tiny, Decimal::ONE),
-        None
+        valid.map(|money| money.amount().to_string()).ok(),
+        Some(String::from("261.25"))
     );
 }
