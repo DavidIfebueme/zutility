@@ -152,7 +152,7 @@ async fn seeded_product_ids_are_deterministic_uuid_v5() {
 }
 
 #[tokio::test]
-async fn airtime_is_ranged_between_fifty_and_fifty_thousand_naira() {
+async fn airtime_is_ranged_between_one_hundred_and_fifty_thousand_naira() {
     let Some(pool) = support::pool().await else {
         return;
     };
@@ -175,7 +175,7 @@ async fn airtime_is_ranged_between_fifty_and_fifty_thousand_naira() {
         mtn.get("amount_kind").and_then(Value::as_str),
         Some("ranged")
     );
-    assert_eq!(mtn.get("amount_min").and_then(Value::as_str), Some("50"));
+    assert_eq!(mtn.get("amount_min").and_then(Value::as_str), Some("100"));
     assert_eq!(mtn.get("amount_max").and_then(Value::as_str), Some("50000"));
     assert_eq!(mtn.get("currency").and_then(Value::as_str), Some("NGN"));
 }
