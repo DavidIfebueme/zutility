@@ -23,12 +23,12 @@ if [ -x "$TARGET/release/dispatch" ]; then
   if [ -f /opt/zutility/deploy/zutility-dispatch.service ]; then
     install -m 644 /opt/zutility/deploy/zutility-dispatch.service /etc/systemd/system/zutility-dispatch.service
     systemctl daemon-reload
-    systemctl enable zuutility-dispatch >/dev/null 2>&1 || true
-    systemctl restart zuutility-dispatch
+    systemctl enable zutility-dispatch >/dev/null 2>&1 || true
+    systemctl restart zutility-dispatch
     sleep 2
-    if ! systemctl is-active --quiet zuutility-dispatch; then
+    if ! systemctl is-active --quiet zutility-dispatch; then
       echo "provider gateway failed to start" >&2
-      journalctl -u zuutility-dispatch -n 40 --no-pager >&2 || true
+      journalctl -u zutility-dispatch -n 40 --no-pager >&2 || true
       exit 1
     fi
   fi
