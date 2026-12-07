@@ -82,6 +82,22 @@ async fn get_json(app: &Router, uri: &str) -> (StatusCode, Value) {
     (status, serde_json::from_slice(&body).expect("json body"))
 }
 
+async fn post_json(app: &Router, uri: &str, payload: Value) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(Body::from(payload.to_string()))
+        .expect("build request");
+    let response = app.clone().oneshot(request).await.expect("response");
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("read body");
+
+    (status, serde_json::from_slice(&body).expect("json body"))
+}
+
 async fn create_order(app: &Router, amount_ngn: i64, service_ref: &str) -> Value {
     let payload = serde_json::json!({
         "utility_type": "airtime",
@@ -234,7 +250,8 @@ async fn missing_fx_row_returns_unavailable() {
     seed_usd_ngn(&pool, Decimal::from(1500)).await;
 
     let session = session_with_currency(&pool, "XOF").await;
-    let app = support::authed_app(pool.clone(), &session);
+    let config = support::app_config(None, 1440);
+    let app = support::authed_app_without_provider(pool.clone(), &config, &session);
     let _ = create_order(&app, 1000, "08000000002").await;
 
     let (status, body) = get_json(&app, "/api/v1/orders/history").await;
@@ -320,7 +337,8 @@ async fn every_money_dto_carries_the_display_block() {
     }
 
     let session = session_with_currency(&pool, "XOF").await;
-    let app = support::authed_app(pool.clone(), &session);
+    let config = support::app_config(None, 1440);
+    let app = support::authed_app_without_provider(pool.clone(), &config, &session);
 
     let created = create_order(&app, 1000, "08000000003").await;
     let order_id = created
@@ -392,12 +410,13 @@ async fn every_money_dto_carries_the_display_block() {
     assert_eq!(display_currency(&rates), Some("XOF"));
     assert_eq!(rate_available(&rates), Some(true));
 
-    let (status, validated) = get_json(
+    let (status, validated) = post_json(
         &app,
-        "/api/v1/utilities/mtn/validate?ref=08000000003&currency=XOF",
+        "/api/v1/utilities/mtn/validate",
+        serde_json::json!({"reference": "08000000003", "currency": "XOF"}),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::OK, "{validated}");
     assert_eq!(display_currency(&validated), Some("XOF"));
     assert_eq!(rate_available(&validated), Some(false));
     assert_eq!(display_amount(&validated), None);

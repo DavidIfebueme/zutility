@@ -171,7 +171,26 @@ pub fn live_rate_cache() -> zutility_be::integrations::rates::SharedRateCache {
 #[allow(dead_code)]
 pub fn authed_app_with_config(pool: PgPool, config: &AppConfig, session: &Session) -> Router {
     let state = http::build_state(config, Some(live_rate_cache()), pool);
-    http::build_router_from_state(state, false).layer(middleware::from_fn({
+    with_session(http::build_router_from_state(state, false), session)
+}
+
+#[allow(dead_code)]
+pub fn authed_app_without_provider(pool: PgPool, config: &AppConfig, session: &Session) -> Router {
+    let mut state = http::build_state(config, Some(live_rate_cache()), pool);
+    state.provider_dispatcher = None;
+    with_session(http::build_router_from_state(state, false), session)
+}
+
+#[allow(dead_code)]
+pub async fn authed_router_without_provider() -> Option<Router> {
+    let pool = pool().await?;
+    let session = session(&pool).await?;
+    let config = app_config(None, 1440);
+    Some(authed_app_without_provider(pool, &config, &session))
+}
+
+fn with_session(router: Router, session: &Session) -> Router {
+    router.layer(middleware::from_fn({
         let cookie = format!("access_token={}; csrf_token={}", session.jwt, session.csrf);
         let csrf = session.csrf.clone();
         move |mut request: Request, next: Next| {

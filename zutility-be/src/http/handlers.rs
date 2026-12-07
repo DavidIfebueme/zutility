@@ -24,8 +24,10 @@ use crate::{
     domain::money::{CurrencyCode, Money},
     domain::order::{OrderStatus, OrderStatusTransition},
     domain::pricing,
+    domain::privacy,
     domain::service_ref,
     http::auth,
+    http::mw::AuthenticatedUser,
     integrations::provider_dispatcher::ProviderDispatcher,
     integrations::rates::{
         CurrentRate, FX_QUOTES, SharedRateCache, default_current_rate, new_shared_rate_cache,
@@ -44,8 +46,9 @@ use super::{
     error::ApiError,
     types::{
         CancelOrderResponse, CreateOrderRequest, CreateOrderResponse, CurrencyQuery, DisplayMoney,
-        FxQuoteResponse, MoneyDto, OrderAccessTokenResponse, OrderStatusResponse, OrderTokenQuery,
-        RateResponse, UtilityValidateQuery, UtilityValidateResponse, UtilityVariationItem,
+        FxQuoteResponse, LegacyValidateQuery, MoneyDto, OrderAccessTokenResponse,
+        OrderStatusResponse, OrderTokenQuery, RateResponse, UtilityValidateResponse,
+        UtilityVariationItem, ValidateUtilityRequest,
     },
 };
 
@@ -60,6 +63,7 @@ pub struct HttpState {
     pub ws_hub: WsHub,
     pub rate_cache: SharedRateCache,
     pub service_ref_velocity: Arc<RwLock<HashMap<String, Vec<chrono::DateTime<Utc>>>>>,
+    pub validate_velocity: Arc<RwLock<HashMap<String, Vec<chrono::DateTime<Utc>>>>>,
     pub observability: ObservabilityState,
     pub zcash_client: Option<Arc<dyn ZcashClient>>,
     pub zcash_network: ZcashNetwork,
@@ -98,6 +102,7 @@ impl HttpState {
             ws_hub: WsHub::new(),
             rate_cache: new_shared_rate_cache(default_current_rate()),
             service_ref_velocity: Arc::new(RwLock::new(HashMap::new())),
+            validate_velocity: Arc::new(RwLock::new(HashMap::new())),
             observability: ObservabilityState::new(),
             zcash_client: None,
             zcash_network: ZcashNetwork::Testnet,
@@ -548,6 +553,28 @@ async fn enforce_service_ref_velocity(
     Ok(())
 }
 
+async fn enforce_validate_velocity(state: &HttpState, user_id: Uuid) -> Result<(), ApiError> {
+    let now = Utc::now();
+    let cutoff = now - Duration::minutes(60);
+    let key = user_id.to_string();
+
+    let mut tracker = state.validate_velocity.write().await;
+    if tracker.len() > 10_000 {
+        tracker.retain(|_, timestamps| timestamps.iter().any(|timestamp| *timestamp >= cutoff));
+    }
+    let entries = tracker.entry(key).or_default();
+    entries.retain(|timestamp| *timestamp >= cutoff);
+
+    if entries.len() >= 30 {
+        return Err(ApiError::too_many_requests(
+            "too many lookups, try again later",
+        ));
+    }
+
+    entries.push(now);
+    Ok(())
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/orders/{order_id}",
@@ -855,25 +882,57 @@ pub async fn alerts(State(state): State<HttpState>) -> Json<Vec<AlertState>> {
 }
 
 #[utoipa::path(
-    get,
+    post,
     path = "/api/v1/utilities/{slug}/validate",
     params(
-        ("slug" = String, Path, description = "Utility provider slug"),
-        ("ref" = String, Query, description = "Customer reference / meter / decoder number")
+        ("slug" = String, Path, description = "Utility provider slug")
     ),
+    request_body = ValidateUtilityRequest,
     responses(
         (status = 200, description = "Validation result", body = UtilityValidateResponse),
         (status = 400, description = "Missing reference", body = super::error::ErrorEnvelope),
+        (status = 429, description = "Too many lookups", body = super::error::ErrorEnvelope),
         (status = 500, description = "Internal error", body = super::error::ErrorEnvelope)
     )
 )]
 pub async fn validate_utility_reference(
     Path(slug): Path<String>,
-    Query(query): Query<UtilityValidateQuery>,
+    Extension(auth): Extension<AuthenticatedUser>,
     State(state): State<HttpState>,
+    Json(payload): Json<ValidateUtilityRequest>,
 ) -> Result<Json<UtilityValidateResponse>, ApiError> {
-    if query.reference.trim().is_empty() {
-        return Err(ApiError::bad_request("ref is required"));
+    validate_reference_core(&state, auth.user_id, slug, payload).await
+}
+
+pub async fn validate_utility_reference_legacy(
+    Path(slug): Path<String>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    State(state): State<HttpState>,
+    Query(query): Query<LegacyValidateQuery>,
+) -> Result<Json<UtilityValidateResponse>, ApiError> {
+    validate_reference_core(
+        &state,
+        auth.user_id,
+        slug,
+        ValidateUtilityRequest {
+            reference: query.reference,
+            meter_type: query.meter_type,
+            currency: query.currency,
+        },
+    )
+    .await
+}
+
+async fn validate_reference_core(
+    state: &HttpState,
+    user_id: Uuid,
+    slug: String,
+    payload: ValidateUtilityRequest,
+) -> Result<Json<UtilityValidateResponse>, ApiError> {
+    enforce_validate_velocity(state, user_id).await?;
+
+    if payload.reference.trim().is_empty() {
+        return Err(ApiError::bad_request("reference is required"));
     }
 
     let utility_type = slug_to_utility_type(&slug);
@@ -883,7 +942,7 @@ pub async fn validate_utility_reference(
         .flatten()
         .map(|product| product.country_iso2)
         .unwrap_or_else(|| String::from(DEFAULT_COUNTRY_ISO2));
-    let reference = service_ref::normalize(&country, &utility_type, &query.reference)
+    let reference = service_ref::normalize(&country, &utility_type, &payload.reference)
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
 
     if utility_type == "school_fees" && !is_rrr(&reference) {
@@ -896,7 +955,7 @@ pub async fn validate_utility_reference(
         let request = crate::integrations::utility_provider::ValidateRefRequest {
             service_id: slug.clone(),
             billers_code: reference.clone(),
-            meter_type: query.meter_type.clone(),
+            meter_type: payload.meter_type.clone(),
         };
         match dispatcher.validate_reference(&utility_type, &request).await {
             Ok(response) => {
@@ -904,11 +963,15 @@ pub async fn validate_utility_reference(
                 let amount_ngn =
                     settlement.and_then(|settlement| settlement.amount().ceil().to_i64());
                 let display =
-                    display_money(&state, None, query.currency.as_deref(), settlement).await;
+                    display_money(state, None, payload.currency.as_deref(), settlement).await;
 
                 return Ok(Json(UtilityValidateResponse {
                     valid: response.is_valid,
-                    customer_name: response.customer_name,
+                    customer_name: response
+                        .customer_name
+                        .as_deref()
+                        .map(privacy::mask_name)
+                        .filter(|masked| !masked.is_empty()),
                     amount_ngn,
                     biller_name: response.biller_name,
                     product_name: response.product_name,
@@ -919,20 +982,20 @@ pub async fn validate_utility_reference(
             Err(error) if utility_type == "school_fees" => {
                 return Err(remita_lookup_error(error));
             }
-            Err(_) => {}
+            Err(_) => {
+                return Err(ApiError::service_unavailable(
+                    "the provider could not verify that account, try again",
+                ));
+            }
         }
     }
 
     let valid = !utility_type.is_empty();
-    let display = display_money(&state, None, query.currency.as_deref(), None).await;
+    let display = display_money(state, None, payload.currency.as_deref(), None).await;
 
     Ok(Json(UtilityValidateResponse {
         valid,
-        customer_name: if valid {
-            Some(String::from("Validated Customer"))
-        } else {
-            None
-        },
+        customer_name: None,
         amount_ngn: None,
         biller_name: None,
         product_name: None,
