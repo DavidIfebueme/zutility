@@ -304,7 +304,7 @@ impl InlomaxClient {
         match status_str {
             Some("success") => ProviderTxnStatus::Delivered,
             Some("processing") => ProviderTxnStatus::Pending,
-            Some("failed") => ProviderTxnStatus::Failed,
+            Some("failed") | Some("error") => ProviderTxnStatus::Failed,
             _ => ProviderTxnStatus::Pending,
         }
     }
@@ -652,13 +652,27 @@ impl UtilityProvider for InlomaxClient {
 
         let response = self.post_json(endpoint, payload).await?;
 
-        let status_str = response
+        let top_status = response
             .get("status")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        let data = response.get("data").cloned().unwrap_or(json!({}));
+        let status_str = data
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or(top_status);
         let status = Self::map_status(Some(status_str));
 
-        let data = response.get("data").cloned().unwrap_or(json!({}));
+        if top_status == "error"
+            || status == crate::integrations::utility_provider::ProviderTxnStatus::Failed
+        {
+            let message = response
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("inlomax rejected the purchase");
+            return Err(ProviderError::permanent(message));
+        }
+
         let reference = data
             .get("reference")
             .and_then(Value::as_str)
@@ -837,6 +851,10 @@ mod tests {
         );
         assert_eq!(
             InlomaxClient::map_status(Some("failed")),
+            ProviderTxnStatus::Failed
+        );
+        assert_eq!(
+            InlomaxClient::map_status(Some("error")),
             ProviderTxnStatus::Failed
         );
         assert_eq!(InlomaxClient::map_status(None), ProviderTxnStatus::Pending);
