@@ -99,6 +99,20 @@ pub struct ValidateRefResponse {
     pub raw: serde_json::Value,
 }
 
+impl ValidateRefResponse {
+    pub fn not_required() -> Self {
+        Self {
+            is_valid: true,
+            customer_name: None,
+            settlement: None,
+            biller_name: None,
+            product_name: None,
+            reference: None,
+            raw: serde_json::json!({"status": "success", "message": "no validation required"}),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderContext {
     pub utility_type: String,

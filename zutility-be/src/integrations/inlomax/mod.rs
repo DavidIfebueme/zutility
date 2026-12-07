@@ -537,15 +537,7 @@ impl UtilityProvider for InlomaxClient {
             )
             .await?
         } else {
-            return Ok(ValidateRefResponse {
-                is_valid: true,
-                customer_name: None,
-                settlement: None,
-                biller_name: None,
-                product_name: None,
-                reference: None,
-                raw: serde_json::json!({"status": "success", "message": "no validation required"}),
-            });
+            return Ok(ValidateRefResponse::not_required());
         };
 
         let status = response
