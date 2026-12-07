@@ -431,6 +431,7 @@ pub async fn create_gift(
             required_confirmations,
             address_type: payload.zec_address_type.clone(),
             utility_slug,
+            masked_service_ref: None,
         },
     }))
 }

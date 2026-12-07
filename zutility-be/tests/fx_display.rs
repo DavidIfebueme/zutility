@@ -28,7 +28,11 @@ async fn session_with_currency(pool: &PgPool, currency: &str) -> support::Sessio
     let jwt = zutility_be::http::auth::create_access_jwt(user.id, &user.email, &csrf, &secret, 15)
         .expect("access jwt");
 
-    support::Session { jwt, csrf }
+    support::Session {
+        user_id: user.id,
+        jwt,
+        csrf,
+    }
 }
 
 async fn seed_usd_ngn(pool: &PgPool, usd_ngn: Decimal) {

@@ -31,7 +31,10 @@ import { useRate } from "@/lib/hooks/useRate"
 import { apiGet, apiPost } from "@/lib/api"
 import {
   CreateGiftResponse,
+  CreateIntentResponse,
   CreateOrderResponse,
+  DispatchKeysResponse,
+  SealedValidateResponse,
   UtilityValidateResponse,
 } from "@/lib/types"
 import type {
@@ -39,6 +42,7 @@ import type {
   CatalogueResponse,
   CatalogueVariationItem,
 } from "@/lib/types"
+import { amountToMinor, buildAad, sealPayload } from "@/lib/sealed"
 import { formatAmount, isCurrencyCode } from "@/lib/currency"
 import {
   categoriesWithProducts,
@@ -400,6 +404,75 @@ export default function PayPage() {
         inputs: trimmedInputs,
       })
 
+      if (product.sealed_dispatch) {
+        if (!user?.id) {
+          toast.error("Sign in again to continue")
+          return
+        }
+
+        const keys = await apiGet<DispatchKeysResponse>("/api/v1/dispatch/keys")
+        const key = keys.keys[0]
+        if (!key) {
+          toast.error("Sealed payments are unavailable for this service right now.")
+          return
+        }
+
+        const intent = await apiPost<CreateIntentResponse>("/api/v1/orders/intent", {
+          product_id: product.id,
+          country_iso2: country.iso2,
+          variation_code: variationCode ?? undefined,
+          amount_minor: amountToMinor(amount, product.currency),
+          currency: product.currency,
+        })
+
+        const aad = buildAad({
+          intentId: intent.intent_id,
+          nonceHex: intent.nonce,
+          userId: user.id,
+          productId: product.id,
+          utilitySlug: product.slug,
+          countryIso2: country.iso2,
+          variationCode: variationCode,
+          meterType: null,
+          amountMinor: intent.amount_minor,
+          currency: product.currency,
+          kid: intent.kid,
+          intentCreatedAt: intent.intent_created_at,
+        })
+
+        const sealed = await sealPayload(key.seal_public_key, aad, {
+          service_ref: reference,
+          inputs: trimmedInputs,
+        })
+
+        const validation = await apiPost<SealedValidateResponse>("/api/v1/dispatch/validate", {
+          intent_id: intent.intent_id,
+          kid: intent.kid,
+          enc: sealed.enc,
+          ciphertext: sealed.ciphertext,
+        })
+        if (!validation.valid) {
+          toast.error("That account did not validate")
+          return
+        }
+
+        const sealedOrder = await apiPost<CreateOrderResponse>("/api/v1/orders/create", {
+          intent_id: intent.intent_id,
+          kid: intent.kid,
+          enc: sealed.enc,
+          ciphertext: sealed.ciphertext,
+          valid: validation.valid,
+          masked_ref: validation.masked_ref,
+          masked_name: validation.masked_name ?? undefined,
+          attestation: validation.attestation,
+          zec_address_type: "shielded",
+        })
+        setActiveOrder(sealedOrder, user.id)
+        toast.success("Order created")
+        router.push(`/pay/${sealedOrder.order_id}`)
+        return
+      }
+
       const order = await apiPost<CreateOrderResponse>("/api/v1/orders/create", payload)
       setActiveOrder(order, user?.id ?? null)
       toast.success("Order created")
@@ -603,7 +676,7 @@ export default function PayPage() {
                 <div className="space-y-2">
                   <div className="flex items-baseline justify-between">
                     <span className="text-[13px] font-medium text-ink">Check the account</span>
-                    {country?.iso2 === "NG" && primaryReference.trim().length >= 5 && (
+                    {country?.iso2 === "NG" && primaryReference.trim().length >= 5 && !product.sealed_dispatch && (
                       <button
                         type="button"
                         onClick={handleValidate}

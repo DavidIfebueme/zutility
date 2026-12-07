@@ -8,9 +8,9 @@ export type OrderStatus =
 export type SettlementCurrency = { currency: string; amount: string }
 
 export interface CreateOrderRequest {
-  utility_type: string
-  utility_slug: string
-  service_ref: string
+  utility_type?: string
+  utility_slug?: string
+  service_ref?: string
   amount_ngn?: number
   zec_address_type: 'shielded' | 'transparent'
   variation_code?: string
@@ -19,6 +19,55 @@ export interface CreateOrderRequest {
   product_id?: string
   settlement?: SettlementCurrency
   inputs?: Record<string, string>
+  intent_id?: string
+  kid?: string
+  enc?: string
+  ciphertext?: string
+  valid?: boolean
+  masked_ref?: string
+  masked_name?: string
+  attestation?: string
+}
+
+export interface DispatchKey {
+  kid: string
+  seal_public_key: string
+  attest_public_key: string
+  not_before: string
+  not_after: string
+}
+
+export interface DispatchKeysResponse {
+  keys: DispatchKey[]
+}
+
+export interface CreateIntentRequest {
+  product_id: string
+  country_iso2?: string
+  variation_code?: string
+  meter_type?: 'prepaid' | 'postpaid'
+  amount_minor: number
+  currency: string
+}
+
+export interface CreateIntentResponse {
+  intent_id: string
+  nonce: string
+  kid: string
+  expires_at: string
+  intent_created_at: number
+  amount_minor: number
+  zec_amount: string
+}
+
+export interface SealedValidateResponse {
+  valid: boolean
+  masked_ref: string
+  masked_name: string | null
+  biller_name: string | null
+  amount_minor: number | null
+  expires_at: string
+  attestation: string
 }
 
 export interface CreateOrderResponse {
@@ -31,6 +80,7 @@ export interface CreateOrderResponse {
   required_confirmations: number
   address_type: 'shielded' | 'transparent'
   utility_slug: string
+  masked_service_ref?: string | null
 }
 
 export interface OrderStatusResponse {
@@ -41,7 +91,8 @@ export interface OrderStatusResponse {
   total_received: string | null
   utility_type: string
   utility_slug: string
-  service_ref: string
+  service_ref: string | null
+  masked_service_ref: string | null
   amount_ngn: number
   zec_amount: string
   deposit_address: string
@@ -208,6 +259,7 @@ export interface CatalogueProduct {
   operator_name: string | null
   required_fields: CatalogueRequiredFields
   field_labels: Record<string, string>
+  sealed_dispatch: boolean
   variations: CatalogueVariationItem[]
 }
 

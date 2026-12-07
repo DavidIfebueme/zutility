@@ -15,7 +15,9 @@ use zutility_be::integrations::provider_dispatcher::ProviderDispatcher;
 
 static SEED: OnceCell<()> = OnceCell::const_new();
 
+#[allow(dead_code)]
 pub struct Session {
+    pub user_id: Uuid,
     pub jwt: String,
     pub csrf: String,
 }
@@ -62,7 +64,11 @@ pub async fn session(pool: &PgPool) -> Option<Session> {
     let secret = SecretString::from(http::DEV_JWT_SECRET.to_string());
     let jwt = zutility_be::http::auth::create_access_jwt(user.id, &user.email, &csrf, &secret, 15)
         .expect("create test jwt");
-    Some(Session { jwt, csrf })
+    Some(Session {
+        user_id: user.id,
+        jwt,
+        csrf,
+    })
 }
 
 #[allow(dead_code)]
@@ -119,6 +125,13 @@ pub fn app_config(dtone_base_url: Option<&str>, catalogue_max_age_minutes: u32) 
         catalogue_max_age_minutes,
         catalogue_refresh_seconds: 3600,
         dispatch_socket: format!("/tmp/zutility-dispatch-{}.sock", std::process::id()),
+        dispatch_seal_key_file: None,
+        dispatch_attest_key_file: None,
+        dispatch_seal_kid: None,
+        dispatch_seal_grace_keys: None,
+        dispatch_seal_public_key_file: None,
+        dispatch_attest_public_key_file: None,
+        dispatch_key_ttl_days: 90,
         zcash_rpc_mode: ZcashRpcMode::Unix,
         zcash_rpc_socket_path: String::from("/var/run/zcashd/zcashd.sock"),
         zcash_rpc_url: String::from("http://127.0.0.1:18232"),

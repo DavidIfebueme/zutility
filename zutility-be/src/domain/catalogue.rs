@@ -42,6 +42,7 @@ pub struct CatalogueProduct {
     pub operator_name: Option<String>,
     pub required_fields: Value,
     pub field_labels: Value,
+    pub sealed_dispatch: bool,
     pub variations: Vec<CatalogueVariation>,
     #[serde(skip)]
     #[schema(ignore)]

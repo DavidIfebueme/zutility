@@ -9,6 +9,7 @@ pub enum ApiError {
     Forbidden(String),
     NotFound(String),
     Conflict(String),
+    Gone(String),
     TooManyRequests(String),
     ServiceUnavailable(String),
     Internal(String),
@@ -40,6 +41,10 @@ impl ApiError {
         Self::Conflict(message.into())
     }
 
+    pub fn gone(message: impl Into<String>) -> Self {
+        Self::Gone(message.into())
+    }
+
     pub fn internal(message: impl Into<String>) -> Self {
         Self::Internal(message.into())
     }
@@ -61,6 +66,7 @@ impl IntoResponse for ApiError {
             Self::Forbidden(message) => (StatusCode::FORBIDDEN, message),
             Self::NotFound(message) => (StatusCode::NOT_FOUND, message),
             Self::Conflict(message) => (StatusCode::CONFLICT, message),
+            Self::Gone(message) => (StatusCode::GONE, message),
             Self::TooManyRequests(message) => (StatusCode::TOO_MANY_REQUESTS, message),
             Self::ServiceUnavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message),
             Self::Internal(message) => (StatusCode::INTERNAL_SERVER_ERROR, message),

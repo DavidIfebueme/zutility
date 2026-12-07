@@ -57,6 +57,16 @@ pub enum DispatchRequest {
     },
     ConfiguredProviders,
     ProviderMetrics,
+    SealingStatus,
+    SealedValidate {
+        request: crate::dispatch::sealed::SealedValidateRelay,
+    },
+    SealedPurchase {
+        request: crate::dispatch::sealed::SealedPurchaseRelay,
+    },
+    SealedReveal {
+        request: crate::dispatch::sealed::SealedRevealRelay,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,6 +84,10 @@ pub enum DispatchResponse {
     ProviderKind(String),
     ConfiguredProviders(Vec<String>),
     ProviderMetrics(String),
+    SealingStatus(bool),
+    SealedValidate(crate::dispatch::sealed::SealedValidateResult),
+    SealedPurchase(crate::dispatch::sealed::SealedPurchaseResult),
+    SealedReveal(crate::dispatch::sealed::SealedRevealResult),
     Error(ProviderErrorPayload),
 }
 

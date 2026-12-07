@@ -74,11 +74,15 @@ pub struct SettlementRequest {
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct CreateOrderRequest {
+    #[serde(default)]
     pub utility_type: String,
+    #[serde(default)]
     pub utility_slug: String,
+    #[serde(default)]
     pub service_ref: String,
     #[serde(default)]
     pub amount_ngn: Option<i64>,
+    #[serde(default = "default_address_type")]
     pub zec_address_type: String,
     pub variation_code: Option<String>,
     pub meter_type: Option<String>,
@@ -86,6 +90,79 @@ pub struct CreateOrderRequest {
     pub product_id: Option<Uuid>,
     pub settlement: Option<SettlementRequest>,
     #[serde(default)]
+    pub inputs: std::collections::BTreeMap<String, String>,
+    pub intent_id: Option<Uuid>,
+    pub kid: Option<String>,
+    pub enc: Option<String>,
+    pub ciphertext: Option<String>,
+    pub valid: Option<bool>,
+    pub masked_ref: Option<String>,
+    pub masked_name: Option<String>,
+    pub attestation: Option<String>,
+}
+
+fn default_address_type() -> String {
+    String::from("shielded")
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DispatchKeyItem {
+    pub kid: String,
+    pub seal_public_key: String,
+    pub attest_public_key: String,
+    pub not_before: DateTime<Utc>,
+    pub not_after: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DispatchKeysResponse {
+    pub keys: Vec<DispatchKeyItem>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct CreateIntentRequest {
+    pub product_id: Uuid,
+    pub country_iso2: Option<String>,
+    pub variation_code: Option<String>,
+    pub meter_type: Option<String>,
+    pub amount_minor: i64,
+    pub currency: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct CreateIntentResponse {
+    pub intent_id: Uuid,
+    pub nonce: String,
+    pub kid: String,
+    pub expires_at: DateTime<Utc>,
+    pub intent_created_at: i64,
+    pub amount_minor: i64,
+    pub zec_amount: String,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct SealedValidateRequest {
+    pub intent_id: Uuid,
+    pub kid: String,
+    pub enc: String,
+    pub ciphertext: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SealedValidateResponse {
+    pub valid: bool,
+    pub masked_ref: String,
+    pub masked_name: Option<String>,
+    pub biller_name: Option<String>,
+    pub amount_minor: Option<i64>,
+    pub expires_at: DateTime<Utc>,
+    pub attestation: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct RevealOrderResponse {
+    pub order_id: Uuid,
+    pub service_ref: String,
     pub inputs: std::collections::BTreeMap<String, String>,
 }
 
@@ -100,6 +177,7 @@ pub struct CreateOrderResponse {
     pub required_confirmations: u16,
     pub address_type: String,
     pub utility_slug: String,
+    pub masked_service_ref: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -111,7 +189,8 @@ pub struct OrderStatusResponse {
     pub total_received: Option<String>,
     pub utility_type: String,
     pub utility_slug: String,
-    pub service_ref: String,
+    pub service_ref: Option<String>,
+    pub masked_service_ref: Option<String>,
     pub amount_ngn: i64,
     pub zec_amount: String,
     pub deposit_address: String,
