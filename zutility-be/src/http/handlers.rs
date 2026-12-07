@@ -48,10 +48,9 @@ use super::{
     types::{
         CancelOrderResponse, CreateIntentRequest, CreateIntentResponse, CreateOrderRequest,
         CreateOrderResponse, CurrencyQuery, DispatchKeyItem, DispatchKeysResponse, DisplayMoney,
-        FxQuoteResponse, LegacyValidateQuery, MoneyDto, OrderAccessTokenResponse,
-        OrderStatusResponse, OrderTokenQuery, RateResponse, RevealOrderResponse,
-        SealedValidateRequest, SealedValidateResponse, UtilityValidateResponse,
-        UtilityVariationItem, ValidateUtilityRequest,
+        FxQuoteResponse, MoneyDto, OrderAccessTokenResponse, OrderStatusResponse, OrderTokenQuery,
+        RateResponse, RevealOrderResponse, SealedValidateRequest, SealedValidateResponse,
+        UtilityValidateResponse, UtilityVariationItem, ValidateUtilityRequest,
     },
 };
 
@@ -1607,25 +1606,6 @@ pub async fn validate_utility_reference(
     Json(payload): Json<ValidateUtilityRequest>,
 ) -> Result<Json<UtilityValidateResponse>, ApiError> {
     validate_reference_core(&state, auth.user_id, slug, payload).await
-}
-
-pub async fn validate_utility_reference_legacy(
-    Path(slug): Path<String>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    State(state): State<HttpState>,
-    Query(query): Query<LegacyValidateQuery>,
-) -> Result<Json<UtilityValidateResponse>, ApiError> {
-    validate_reference_core(
-        &state,
-        auth.user_id,
-        slug,
-        ValidateUtilityRequest {
-            reference: query.reference,
-            meter_type: query.meter_type,
-            currency: query.currency,
-        },
-    )
-    .await
 }
 
 async fn validate_reference_core(

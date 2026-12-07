@@ -251,14 +251,6 @@ pub struct UtilityValidateResponse {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct LegacyValidateQuery {
-    #[serde(rename = "ref")]
-    pub reference: String,
-    pub meter_type: Option<String>,
-    pub currency: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 pub struct OrderTokenQuery {
     pub token: String,
     pub currency: Option<String>,

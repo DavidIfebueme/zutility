@@ -260,20 +260,6 @@ async fn validate_requires_authentication() {
 }
 
 #[tokio::test]
-async fn legacy_validate_get_requires_authentication() {
-    let app = http::router();
-
-    let request = Request::builder()
-        .method("GET")
-        .uri("/api/v1/utilities/mtn/validate?ref=08000000000")
-        .body(Body::empty())
-        .expect("build request");
-
-    let response = app.oneshot(request).await.expect("response");
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
 async fn validate_fails_closed_when_the_provider_errors() {
     let Some(pool) = support::pool().await else {
         return;
@@ -319,20 +305,8 @@ async fn rates_and_validate_endpoints_respond() {
         .header("content-type", "application/json")
         .body(Body::from(r#"{"reference":"08000000000"}"#))
         .expect("build request");
-    let validate_res = validate_app
-        .clone()
-        .oneshot(validate_req)
-        .await
-        .expect("response");
+    let validate_res = validate_app.oneshot(validate_req).await.expect("response");
     assert_eq!(validate_res.status(), StatusCode::OK);
-
-    let legacy_req = Request::builder()
-        .method("GET")
-        .uri("/api/v1/utilities/mtn/validate?ref=08000000000")
-        .body(Body::empty())
-        .expect("build request");
-    let legacy_res = validate_app.oneshot(legacy_req).await.expect("response");
-    assert_eq!(legacy_res.status(), StatusCode::OK);
 }
 
 #[tokio::test]
