@@ -283,7 +283,6 @@ async fn validate_fails_closed_when_the_provider_errors() {
     };
 
     let mut config = support::app_config(None, 1440);
-    config.vtpass_base_url = String::from("http://127.0.0.1:1");
     config.rate_source_timeout_ms = 100;
     let app = support::authed_app_with_config(pool, &config, &session);
 

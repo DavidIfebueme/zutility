@@ -25,6 +25,7 @@ impl SecretsBackfill {
                    OR (masked_customer_name IS NOT NULL AND masked_customer_name_secret IS NULL)
                    OR (inputs <> '{}'::jsonb AND inputs_secret IS NULL)
                    OR vtpass_request_id IS NOT NULL
+                   OR provider_transaction_id IS NOT NULL
                )
              ORDER BY created_at ASC
              LIMIT $1",
@@ -145,10 +146,11 @@ async fn convert_row(
 
     let affected = sqlx::query(
         "UPDATE orders
-         SET vtpass_request_id = NULL
+         SET vtpass_request_id = NULL,
+             provider_transaction_id = NULL
          WHERE id = $1
            AND utility_type = 'school_fees'
-           AND vtpass_request_id IS NOT NULL",
+           AND (vtpass_request_id IS NOT NULL OR provider_transaction_id IS NOT NULL)",
     )
     .bind(order_id)
     .execute(tx.as_mut())
@@ -182,6 +184,7 @@ impl SecretsRetention {
                  inputs = '{}'::jsonb,
                  inputs_secret = NULL,
                  vtpass_request_id = NULL,
+                 provider_transaction_id = NULL,
                  secrets_shredded_at = now()
              WHERE secrets_shredded_at IS NULL
                AND status IN ('completed', 'failed', 'expired', 'cancelled', 'reversed')
@@ -197,6 +200,7 @@ impl SecretsRetention {
                    OR inputs <> '{}'::jsonb
                    OR inputs_secret IS NOT NULL
                    OR vtpass_request_id IS NOT NULL
+                   OR provider_transaction_id IS NOT NULL
                )",
         )
         .bind(i32::try_from(self.retention_days).unwrap_or(30))

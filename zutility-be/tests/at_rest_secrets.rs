@@ -219,12 +219,12 @@ async fn insert_legacy_school_fee_order(
             id, status, access_token_hash, utility_type, utility_slug, service_ref,
             amount_ngn, country_iso2, delivery_token, masked_customer_name, inputs,
             deposit_address, address_type, zec_amount, zec_rate_id, required_confs,
-            expires_at, metadata, vtpass_request_id
+            expires_at, metadata, vtpass_request_id, provider_transaction_id
          ) VALUES (
             $1, 'awaiting_payment', 'legacy-hash', 'school_fees', 'school-fees', $2,
             $3, 'NG', $4, $5, $6::jsonb,
             $7, 'shielded', 1, $8, 2,
-            now() + interval '20 minutes', '{}', $2
+            now() + interval '20 minutes', '{}', $2, $2
          )",
     )
     .bind(order_id)
@@ -643,6 +643,10 @@ async fn retention_shreds_past_dispute_orders_and_keeps_the_row() {
         "the retention must clear the provider reference"
     );
     assert_eq!(
+        order.provider_transaction_id, None,
+        "the retention must clear the provider transaction id"
+    );
+    assert_eq!(
         order
             .open_service_ref(Some(&secrets))
             .expect("open service ref"),
@@ -662,6 +666,31 @@ async fn retention_shreds_past_dispute_orders_and_keeps_the_row() {
         .await
         .expect("count rows");
     assert_eq!(count, 1, "the order row survives the shred");
+
+    delete_order(&pool, order_id).await;
+}
+
+#[tokio::test]
+async fn retention_clears_provider_references_without_a_backfill() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let rrr = unique_rrr();
+    let order_id = insert_legacy_school_fee_order(&pool, &rrr, None, None).await;
+    sqlx::query(
+        "UPDATE orders SET status = 'completed', completed_at = now() - interval '31 days' WHERE id = $1",
+    )
+    .bind(order_id)
+    .execute(&pool)
+    .await
+    .expect("age the order");
+
+    let retention = SecretsRetention::new(30);
+    assert_eq!(retention.run_once(&pool).await.expect("shred"), 1);
+
+    let order = load_order(&pool, order_id).await;
+    assert_eq!(order.vtpass_request_id, None);
+    assert_eq!(order.provider_transaction_id, None);
 
     delete_order(&pool, order_id).await;
 }
