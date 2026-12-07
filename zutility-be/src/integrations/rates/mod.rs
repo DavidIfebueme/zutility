@@ -210,11 +210,13 @@ impl RateOracle {
     }
 
     async fn fetch_samples(&self) -> Result<SourceSamples> {
-        let coingecko = self.fetch_coingecko_prices().await;
-        let binance = self.fetch_binance_zec_usd().await;
-        let kraken = self.fetch_kraken_zec_usd().await;
-        let coinbase = self.fetch_coinbase_zec_usd().await;
-        let fx_rates = self.fetch_african_fx().await;
+        let (coingecko, bitfinex, kraken, coinbase, fx_rates) = tokio::join!(
+            self.fetch_coingecko_prices(),
+            self.fetch_bitfinex_zec_usd(),
+            self.fetch_kraken_zec_usd(),
+            self.fetch_coinbase_zec_usd(),
+            self.fetch_african_fx(),
+        );
 
         let mut samples = SourceSamples::default();
 
@@ -224,10 +226,10 @@ impl RateOracle {
                 .push((String::from("coingecko"), zec_usd));
             samples.coingecko_zec_ngn = Some(zec_ngn);
         }
-        if let Ok(value) = binance {
+        if let Ok(value) = bitfinex {
             samples
                 .zec_usd_samples
-                .push((String::from("binance"), value));
+                .push((String::from("bitfinex"), value));
         }
         if let Ok(value) = kraken {
             samples
@@ -268,18 +270,18 @@ impl RateOracle {
         Ok((zec_usd, zec_ngn))
     }
 
-    async fn fetch_binance_zec_usd(&self) -> Result<Decimal> {
+    async fn fetch_bitfinex_zec_usd(&self) -> Result<Decimal> {
         let response = self
             .client
-            .get("https://api.binance.com/api/v3/ticker/price?symbol=ZECUSDT")
+            .get("https://api-pub.bitfinex.com/v2/ticker/tZECUSD")
             .timeout(self.timeout)
             .send()
             .await
-            .context("binance request failed")?
+            .context("bitfinex request failed")?
             .json::<Value>()
             .await
-            .context("binance response decode failed")?;
-        parse_decimal(response.get("price").context("binance price missing")?)
+            .context("bitfinex response decode failed")?;
+        parse_decimal(response.get(6).context("bitfinex last price missing")?)
     }
 
     async fn fetch_kraken_zec_usd(&self) -> Result<Decimal> {
