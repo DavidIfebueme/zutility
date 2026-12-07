@@ -45,7 +45,8 @@ jobs:
             zutility-be/Cargo.toml \
             zutility-be/Cargo.lock \
             deploy/apply-migrations.sh \
-            deploy/remote-deploy.sh
+            deploy/remote-deploy.sh \
+            deploy/zutility-dispatch.service
           sha256sum backend.tgz | cut -d' ' -f1 > backend.sha256
           aws s3 cp backend.tgz "s3://$BUCKET/backend/$GITHUB_SHA.tgz"
           echo "sha $(cat backend.sha256), size $(stat -c %s backend.tgz) bytes"

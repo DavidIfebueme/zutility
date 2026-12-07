@@ -17,6 +17,23 @@ if [ -x "$BIN" ]; then
 fi
 
 install -m 755 "$TARGET/release/zutility-be" "$BIN"
+
+if [ -x "$TARGET/release/dispatch" ]; then
+  install -m 755 "$TARGET/release/dispatch" /usr/local/bin/zutility-dispatch
+  if [ -f /opt/zutility/deploy/zutility-dispatch.service ]; then
+    install -m 644 /opt/zutility/deploy/zutility-dispatch.service /etc/systemd/system/zutility-dispatch.service
+    systemctl daemon-reload
+    systemctl enable zuutility-dispatch >/dev/null 2>&1 || true
+    systemctl restart zuutility-dispatch
+    sleep 2
+    if ! systemctl is-active --quiet zuutility-dispatch; then
+      echo "provider gateway failed to start" >&2
+      journalctl -u zuutility-dispatch -n 40 --no-pager >&2 || true
+      exit 1
+    fi
+  fi
+fi
+
 systemctl restart zutility-be
 
 ready=0

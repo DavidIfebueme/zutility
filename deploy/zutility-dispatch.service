@@ -1,0 +1,27 @@
+[Unit]
+Description=Zutility provider gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=zutility
+Group=zutility
+WorkingDirectory=/opt/zutility/zutility-be
+EnvironmentFile=/etc/zutility/zutility.env
+Environment=DISPATCH_SOCKET=/run/zutility/dispatch.sock
+Environment=RUST_LOG=info
+ExecStart=/usr/local/bin/zutility-dispatch
+Restart=always
+RestartSec=3
+RuntimeDirectory=zutility
+RuntimeDirectoryMode=0770
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/run/zutility
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
