@@ -157,7 +157,7 @@ async fn a_sealed_order_never_stores_the_identifier_in_plaintext() {
         json!({
             "product_id": product_id,
             "country_iso2": "NG",
-            "amount_minor": 5000,
+            "amount_minor": 10000,
             "currency": "NGN",
         }),
     )

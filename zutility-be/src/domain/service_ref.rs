@@ -25,6 +25,10 @@ pub fn normalize(
     }
 }
 
+pub fn requires_provider_validation(utility_type: &str) -> bool {
+    matches!(utility_type, "electricity" | "dstv" | "gotv" | "startimes")
+}
+
 fn normalize_nigeria(utility_type: &str, raw: &str) -> Result<String, ServiceRefError> {
     if !requires_phone_number(utility_type) {
         return non_empty(raw.trim());
@@ -67,6 +71,19 @@ fn non_empty(value: &str) -> Result<String, ServiceRefError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_account_products_require_provider_validation() {
+        for utility_type in ["electricity", "dstv", "gotv", "startimes"] {
+            assert!(requires_provider_validation(utility_type), "{utility_type}");
+        }
+        for utility_type in ["airtime", "data", "waec", "jamb", "showmax", "school_fees"] {
+            assert!(
+                !requires_provider_validation(utility_type),
+                "{utility_type}"
+            );
+        }
+    }
 
     #[test]
     fn rewrites_a_spaced_phone_number_to_the_local_form() {

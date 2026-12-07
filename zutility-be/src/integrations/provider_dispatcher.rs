@@ -328,6 +328,9 @@ impl ProviderDispatcher {
         utility_type: &str,
         request: &ValidateRefRequest,
     ) -> Result<ValidateRefResponse, ProviderError> {
+        if !crate::domain::service_ref::requires_provider_validation(utility_type) {
+            return Ok(ValidateRefResponse::not_required());
+        }
         self.provider_for(utility_type)?
             .validate_reference(request)
             .await
