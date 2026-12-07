@@ -630,7 +630,9 @@ pub async fn claim_gift(
                 order_id,
                 transition,
                 event: String::from("gift_claimed"),
-                detail: serde_json::json!({ "claimed_service_ref": &service_ref }),
+                detail: serde_json::json!({
+                    "claimed_service_ref": crate::domain::privacy::mask_reference(&service_ref)
+                }),
             },
         )
         .await

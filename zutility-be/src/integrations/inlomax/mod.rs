@@ -669,8 +669,7 @@ impl UtilityProvider for InlomaxClient {
             order_id = %request.order_id,
             %status_str,
             %reference,
-            raw_response = %response,
-            "inlomax pay full response"
+            "inlomax pay completed"
         );
         let token = data
             .get("token")
