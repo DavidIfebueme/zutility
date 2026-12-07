@@ -9,7 +9,9 @@ use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use zutility_be::config::{AppConfig, AppEnv, ZcashBackend, ZcashNetwork, ZcashRpcMode};
+use zutility_be::dispatch::server;
 use zutility_be::http;
+use zutility_be::integrations::provider_dispatcher::ProviderDispatcher;
 
 static SEED: OnceCell<()> = OnceCell::const_new();
 
@@ -116,6 +118,7 @@ pub fn app_config(dtone_base_url: Option<&str>, catalogue_max_age_minutes: u32) 
         dtone_callback_ips: Some(String::from("10.9.8.7")),
         catalogue_max_age_minutes,
         catalogue_refresh_seconds: 3600,
+        dispatch_socket: format!("/tmp/zutility-dispatch-{}.sock", std::process::id()),
         zcash_rpc_mode: ZcashRpcMode::Unix,
         zcash_rpc_socket_path: String::from("/var/run/zcashd/zcashd.sock"),
         zcash_rpc_url: String::from("http://127.0.0.1:18232"),
@@ -152,6 +155,34 @@ pub fn app_config(dtone_base_url: Option<&str>, catalogue_max_age_minutes: u32) 
 }
 
 #[allow(dead_code)]
+pub struct RunningGateway {
+    pub socket_path: std::path::PathBuf,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for RunningGateway {
+    fn drop(&mut self) {
+        self.handle.abort();
+        let _ = std::fs::remove_file(&self.socket_path);
+    }
+}
+
+#[allow(dead_code)]
+pub async fn start_gateway(config: &AppConfig) -> RunningGateway {
+    let dispatcher = ProviderDispatcher::from_config(config).expect("gateway dispatcher");
+    let socket_path = std::env::temp_dir().join(format!("zu-support-{}.sock", Uuid::new_v4()));
+    let listener = server::bind(&socket_path)
+        .await
+        .expect("bind gateway socket");
+    let handle = tokio::spawn(server::serve(listener, dispatcher));
+
+    RunningGateway {
+        socket_path,
+        handle,
+    }
+}
+
+#[allow(dead_code)]
 pub fn live_rate_cache() -> zutility_be::integrations::rates::SharedRateCache {
     use rust_decimal::Decimal;
     use zutility_be::integrations::rates::{CurrentRate, new_shared_rate_cache};
@@ -177,7 +208,7 @@ pub fn authed_app_with_config(pool: PgPool, config: &AppConfig, session: &Sessio
 #[allow(dead_code)]
 pub fn authed_app_without_provider(pool: PgPool, config: &AppConfig, session: &Session) -> Router {
     let mut state = http::build_state(config, Some(live_rate_cache()), pool);
-    state.provider_dispatcher = None;
+    state.dispatch_client = None;
     with_session(http::build_router_from_state(state, false), session)
 }
 

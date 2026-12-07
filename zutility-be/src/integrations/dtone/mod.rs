@@ -8,6 +8,7 @@ use chrono::Utc;
 use reqwest::{Client, Method, StatusCode};
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret, SecretString};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
@@ -134,7 +135,7 @@ pub struct DtoneSettings {
     pub callback_ips: Vec<IpAddr>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DtoneProduct {
     pub id: String,
     pub name: String,
@@ -143,14 +144,14 @@ pub struct DtoneProduct {
     pub raw: Value,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DtoneBalance {
     pub available: Decimal,
     pub holding: Decimal,
     pub credit_limit: Decimal,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DtoneBalanceRow {
     pub unit: String,
     pub balance: DtoneBalance,
@@ -164,7 +165,7 @@ pub struct DtoneCallback {
     pub status: ProviderTxnStatus,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DtoneTransaction {
     pub provider_transaction_id: String,
     pub external_id: Option<String>,
@@ -265,6 +266,42 @@ impl DtoneClient {
                     .unwrap_or_else(|| String::from(DEFAULT_BASE_URL)),
                 api_key,
                 api_secret,
+                callback_url,
+                callback_user,
+                callback_pass,
+                callback_ips,
+            },
+            DEFAULT_TIMEOUT,
+        )
+    }
+
+    pub fn from_webhook_config(config: &AppConfig) -> Result<Self> {
+        if config.dtone_api_key.is_none() || config.dtone_api_secret.is_none() {
+            return Err(anyhow::anyhow!(
+                "DTONE_API_KEY and DTONE_API_SECRET are required"
+            ));
+        }
+        let callback_url = config
+            .dtone_callback_url
+            .clone()
+            .context("DTONE_CALLBACK_URL is required when DTONE_API_KEY is set")?;
+        let callback_user = config
+            .dtone_callback_user
+            .clone()
+            .filter(|_| config.dtone_api_key.is_some())
+            .context("DTONE_CALLBACK_USER is required when DTONE_API_KEY is set")?;
+        let callback_pass = config
+            .dtone_callback_pass
+            .clone()
+            .filter(|_| config.dtone_api_key.is_some())
+            .context("DTONE_CALLBACK_PASS is required when DTONE_API_KEY is set")?;
+        let callback_ips = parse_callback_ips(config.dtone_callback_ips.as_deref())?;
+
+        Self::new(
+            DtoneSettings {
+                base_url: String::new(),
+                api_key: SecretString::from(String::new()),
+                api_secret: SecretString::from(String::new()),
                 callback_url,
                 callback_user,
                 callback_pass,

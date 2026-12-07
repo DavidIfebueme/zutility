@@ -347,6 +347,7 @@ pub fn router_with_pool(pool: Option<PgPool>) -> Router {
         dtone_callback_ips: None,
         catalogue_max_age_minutes: 1440,
         catalogue_refresh_seconds: 3600,
+        dispatch_socket: format!("/tmp/zutility-dispatch-{}.sock", std::process::id()),
         zcash_rpc_mode: crate::config::ZcashRpcMode::Unix,
         zcash_rpc_socket_path: String::from("/var/run/zcashd/zcashd.sock"),
         zcash_rpc_url: String::from("http://127.0.0.1:18232"),

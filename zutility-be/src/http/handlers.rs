@@ -21,6 +21,7 @@ use uuid::Uuid;
 use crate::{
     config::{AppConfig, ZcashNetwork},
     db::{self, CreateOrderInput, OrderRow},
+    dispatch::client::DispatchClient,
     domain::money::{CurrencyCode, Money},
     domain::order::{OrderStatus, OrderStatusTransition},
     domain::pricing,
@@ -28,15 +29,13 @@ use crate::{
     domain::service_ref,
     http::auth,
     http::mw::AuthenticatedUser,
-    integrations::provider_dispatcher::ProviderDispatcher,
+    integrations::provider_dispatcher::WebhookVerifier,
     integrations::rates::{
         CurrentRate, FX_QUOTES, SharedRateCache, default_current_rate, new_shared_rate_cache,
     },
-    integrations::remita::RemitaClient,
     integrations::utility_provider::{
         ProviderError, ProviderErrorKind, ProviderTxnStatus, UtilityProvider, ValidateRefRequest,
     },
-    integrations::vtpass::VtpassClient,
     integrations::zcash::ZcashClient,
     observability::{AlertState, ObservabilityState, ProbeStatus, ReadinessReport},
     ws::{self, WsHub, WsOrderEvent},
@@ -71,7 +70,8 @@ pub struct HttpState {
     pub required_confs_transparent: u16,
     pub required_confs_shielded: u16,
     pub catalogue_max_age_minutes: u32,
-    pub provider_dispatcher: Option<ProviderDispatcher>,
+    pub dispatch_client: Option<DispatchClient>,
+    pub webhook_verifier: Option<WebhookVerifier>,
     pub jwt_secret: secrecy::SecretString,
     pub access_token_ttl_minutes: i64,
     pub refresh_token_ttl_hours: i64,
@@ -110,7 +110,8 @@ impl HttpState {
             required_confs_transparent: 2,
             required_confs_shielded: 2,
             catalogue_max_age_minutes: 1440,
-            provider_dispatcher: None,
+            dispatch_client: None,
+            webhook_verifier: None,
             jwt_secret,
             access_token_ttl_minutes,
             refresh_token_ttl_hours,
@@ -134,27 +135,22 @@ impl HttpState {
         self.required_confs_shielded = config.required_confs_shielded;
         self.catalogue_max_age_minutes = config.catalogue_max_age_minutes;
 
-        let vtpass = VtpassClient::from_config(config).ok();
-        let remita = RemitaClient::from_config(config).ok();
-        let remita_collections =
-            crate::integrations::remita_collections::RemitaCollectionsClient::from_config(config)
-                .ok();
-        let inlomax = crate::integrations::inlomax::InlomaxClient::from_config(config).ok();
-        let dtone = match crate::integrations::dtone::DtoneClient::from_config(config) {
-            Ok(client) => {
-                tracing::info!("dtone client initialized successfully");
-                Some(client)
+        self.dispatch_client = Some(DispatchClient::new(config.dispatch_socket.clone()));
+
+        match WebhookVerifier::from_config(config) {
+            Ok(verifier) => {
+                if verifier.dtone().is_some() {
+                    tracing::info!("dtone webhook verifier initialized successfully");
+                } else {
+                    tracing::warn!(
+                        "dtone client not configured — multi-country utilities will be unavailable"
+                    );
+                }
+                self.webhook_verifier = Some(verifier);
             }
             Err(error) => {
-                tracing::warn!(error = %error, "dtone client not configured — multi-country utilities will be unavailable");
-                None
+                tracing::warn!(error = %error, "provider webhook verifier is not configured");
             }
-        };
-        if let Some(vtpass) = vtpass {
-            self.provider_dispatcher = Some(
-                ProviderDispatcher::new(vtpass, remita, remita_collections, inlomax, dtone)
-                    .with_metrics(self.observability.metrics()),
-            );
         }
 
         if let (Some(api_key), Some(sender_email), Some(sender_name)) = (
@@ -447,8 +443,8 @@ async fn resolve_school_fee_settlement(
         ));
     }
 
-    let dispatcher = state
-        .provider_dispatcher
+    let client = state
+        .dispatch_client
         .as_ref()
         .ok_or_else(|| ApiError::internal("school fees are not configured"))?;
 
@@ -458,7 +454,7 @@ async fn resolve_school_fee_settlement(
         meter_type: None,
     };
 
-    let details = dispatcher
+    let details = client
         .validate_reference("school_fees", &request)
         .await
         .map_err(remita_lookup_error)?;
@@ -868,7 +864,19 @@ pub async fn health_ready(State(state): State<HttpState>) -> Json<ReadinessRepor
 }
 
 pub async fn metrics(State(state): State<HttpState>) -> Result<String, ApiError> {
-    Ok(state.observability.metrics().render_prometheus().await)
+    let mut payload = state.observability.metrics().render_prometheus().await;
+    if let Some(client) = &state.dispatch_client
+        && let Ok(provider_metrics) = client.provider_metrics().await
+    {
+        payload = payload
+            .lines()
+            .filter(|line| !line.starts_with("provider_"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        payload.push('\n');
+        payload.push_str(&provider_metrics);
+    }
+    Ok(payload)
 }
 
 pub async fn alerts(State(state): State<HttpState>) -> Json<Vec<AlertState>> {
@@ -951,13 +959,13 @@ async fn validate_reference_core(
         ));
     }
 
-    if let Some(dispatcher) = &state.provider_dispatcher {
+    if let Some(client) = &state.dispatch_client {
         let request = crate::integrations::utility_provider::ValidateRefRequest {
             service_id: slug.clone(),
             billers_code: reference.clone(),
             meter_type: payload.meter_type.clone(),
         };
-        match dispatcher.validate_reference(&utility_type, &request).await {
+        match client.validate_reference(&utility_type, &request).await {
             Ok(response) => {
                 let settlement = response.settlement;
                 let amount_ngn =
@@ -1021,8 +1029,8 @@ pub async fn list_utility_variations(
 ) -> Result<Json<Vec<UtilityVariationItem>>, ApiError> {
     let utility_type = slug_to_utility_type(&slug);
 
-    if let Some(dispatcher) = &state.provider_dispatcher
-        && let Ok(variations) = dispatcher.service_variations(&utility_type, &slug).await
+    if let Some(client) = &state.dispatch_client
+        && let Ok(variations) = client.service_variations(&utility_type, &slug).await
     {
         return Ok(Json(
             variations
@@ -1267,17 +1275,20 @@ pub async fn webhook_inlomax(
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<StatusCode, ApiError> {
-    let Some(dispatcher) = &state.provider_dispatcher else {
+    let Some(verifier) = &state.webhook_verifier else {
         return Ok(StatusCode::SERVICE_UNAVAILABLE);
     };
 
-    if !dispatcher.verify_webhook("airtime", &headers, &body) {
+    if !verifier.verify_webhook("airtime", &headers, &body) {
         return Err(ApiError::forbidden("invalid webhook signature"));
     }
 
-    let event = match dispatcher.provider_for("airtime") {
-        Ok(provider) => provider.parse_webhook_event(&body).map_err(internal_err)?,
-        Err(_) => return Ok(StatusCode::SERVICE_UNAVAILABLE),
+    let event = match verifier.parse_webhook_event("airtime", &body) {
+        Ok(event) => event,
+        Err(error) if matches!(error.kind, ProviderErrorKind::Outage) => {
+            return Ok(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        Err(error) => return Err(internal_err(error)),
     };
 
     let order_id = if let Ok(id) = Uuid::parse_str(&event.provider_request_id) {
@@ -1361,19 +1372,21 @@ pub async fn webhook_vtpass(
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<StatusCode, ApiError> {
-    let Some(dispatcher) = &state.provider_dispatcher else {
+    let Some(verifier) = &state.webhook_verifier else {
         return Ok(StatusCode::SERVICE_UNAVAILABLE);
     };
 
-    if !dispatcher.verify_webhook("vtpass", &headers, &body) {
+    if !verifier.verify_webhook("vtpass", &headers, &body) {
         return Err(ApiError::forbidden("invalid webhook signature"));
     }
 
-    let event = dispatcher
-        .provider_for("airtime")
-        .map_err(|_| ApiError::internal("provider unavailable"))?
-        .parse_webhook_event(&body)
-        .map_err(internal_err)?;
+    let event = match verifier.parse_webhook_event("airtime", &body) {
+        Ok(event) => event,
+        Err(error) if matches!(error.kind, ProviderErrorKind::Outage) => {
+            return Err(ApiError::internal("provider unavailable"));
+        }
+        Err(error) => return Err(internal_err(error)),
+    };
 
     let order_id = match Uuid::parse_str(&event.provider_request_id) {
         Ok(id) => id,
@@ -1450,10 +1463,10 @@ pub async fn webhook_dtone(
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<StatusCode, ApiError> {
-    let Some(dispatcher) = state.provider_dispatcher.as_ref() else {
+    let Some(verifier) = state.webhook_verifier.as_ref() else {
         return Ok(StatusCode::SERVICE_UNAVAILABLE);
     };
-    let Some(dtone) = dispatcher.dtone() else {
+    let Some(dtone) = verifier.dtone() else {
         return Ok(StatusCode::SERVICE_UNAVAILABLE);
     };
 
@@ -1472,7 +1485,11 @@ pub async fn webhook_dtone(
         .parse_callback(&body)
         .map_err(|_| ApiError::bad_request("invalid dtone callback body"))?;
 
-    let transaction = match dtone.requery_transaction(&hint.external_id).await {
+    let Some(client) = state.dispatch_client.as_ref() else {
+        return Ok(StatusCode::SERVICE_UNAVAILABLE);
+    };
+
+    let transaction = match client.dtone_requery(&hint.external_id).await {
         Ok(Some(transaction)) => transaction,
         Ok(None) => {
             tracing::warn!(
@@ -1725,11 +1742,11 @@ pub async fn webhook_remita(
             continue;
         }
 
-        let Some(dispatcher) = state.provider_dispatcher.as_ref() else {
+        let Some(client) = state.dispatch_client.as_ref() else {
             continue;
         };
 
-        let result = match dispatcher.requery("school_fees", rrr).await {
+        let result = match client.requery("school_fees", rrr).await {
             Ok(result) => result,
             Err(error) => {
                 tracing::warn!(order_id = %order.id, error = %error, "remita webhook lookup failed");

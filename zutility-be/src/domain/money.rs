@@ -102,10 +102,26 @@ impl CurrencyCode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Money {
     currency: CurrencyCode,
     amount: Decimal,
+}
+
+impl<'de> Deserialize<'de> for Money {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct Wire {
+            currency: CurrencyCode,
+            amount: Decimal,
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        Money::new(wire.currency, wire.amount).map_err(serde::de::Error::custom)
+    }
 }
 
 impl Money {

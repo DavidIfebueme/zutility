@@ -682,6 +682,8 @@ async fn a_school_fee_order_ignores_the_client_amount() {
     let mut config = support::app_config(None, 1440);
     config.remita_collections_base_url = Some(remita_url);
     config.remita_collections_secret_key = Some(SecretString::from(String::from("secret")));
+    let gateway = support::start_gateway(&config).await;
+    config.dispatch_socket = gateway.socket_path.to_string_lossy().into_owned();
 
     let session = create_session(&pool).await;
     let app = support::authed_app_with_config(pool.clone(), &config, &session);
