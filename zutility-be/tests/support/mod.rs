@@ -208,7 +208,7 @@ pub fn authed_app_with_config(pool: PgPool, config: &AppConfig, session: &Sessio
 #[allow(dead_code)]
 pub fn authed_app_without_provider(pool: PgPool, config: &AppConfig, session: &Session) -> Router {
     let mut state = http::build_state(config, Some(live_rate_cache()), pool);
-    state.provider_dispatcher = None;
+    state.dispatch_client = None;
     with_session(http::build_router_from_state(state, false), session)
 }
 
