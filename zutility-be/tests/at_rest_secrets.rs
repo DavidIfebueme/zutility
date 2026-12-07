@@ -239,6 +239,17 @@ async fn insert_legacy_school_fee_order(
     .await
     .expect("legacy school fee order");
 
+    sqlx::query(
+        "INSERT INTO audit_log (order_id, event, old_status, new_status, detail)
+         VALUES ($1, 'dispatch_started', NULL, 'utility_dispatching',
+                 jsonb_build_object('provider', 'remita_collections', 'reference', $2))",
+    )
+    .bind(order_id)
+    .bind(rrr)
+    .execute(pool)
+    .await
+    .expect("legacy audit row");
+
     order_id
 }
 
@@ -565,6 +576,18 @@ async fn the_backfill_encrypts_legacy_rows_once_and_survives_restarts() {
     assert!(
         !dump.contains(PAYER_NAME),
         "the backfilled row must not contain the name"
+    );
+
+    let audit: String = sqlx::query_scalar(
+        "SELECT detail::text FROM audit_log WHERE order_id = $1 AND event = 'dispatch_started'",
+    )
+    .bind(first)
+    .fetch_one(&pool)
+    .await
+    .expect("audit row");
+    assert!(
+        !audit.contains(&first_rrr),
+        "the audit trail must not contain the RRR after backfill"
     );
 
     delete_order(&pool, first).await;

@@ -88,6 +88,20 @@ async fn convert_row(
         .await?
         .rows_affected();
         changed |= affected > 0;
+
+        let redacted = sqlx::query(
+            "UPDATE audit_log
+             SET detail = jsonb_set(detail, '{reference}', to_jsonb($2::text))
+             WHERE order_id = $1
+               AND detail->>'reference' = $3",
+        )
+        .bind(order_id)
+        .bind("[redacted]")
+        .bind(service_ref)
+        .execute(tx.as_mut())
+        .await?
+        .rows_affected();
+        changed |= redacted > 0;
     }
 
     if let Some(token) = delivery_token.as_deref() {
