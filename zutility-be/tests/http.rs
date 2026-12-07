@@ -274,6 +274,31 @@ async fn legacy_validate_get_requires_authentication() {
 }
 
 #[tokio::test]
+async fn validate_fails_closed_when_the_provider_errors() {
+    let Some(pool) = support::pool().await else {
+        return;
+    };
+    let Some(session) = support::session(&pool).await else {
+        return;
+    };
+
+    let mut config = support::app_config(None, 1440);
+    config.vtpass_base_url = String::from("http://127.0.0.1:1");
+    config.rate_source_timeout_ms = 100;
+    let app = support::authed_app_with_config(pool, &config, &session);
+
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/v1/utilities/mtn/validate")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"reference":"08000000000"}"#))
+        .expect("build request");
+
+    let response = app.oneshot(request).await.expect("response");
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
 async fn rates_and_validate_endpoints_respond() {
     let app = http::router();
 
@@ -285,7 +310,7 @@ async fn rates_and_validate_endpoints_respond() {
     let rates_res = app.clone().oneshot(rates_req).await.expect("response");
     assert_eq!(rates_res.status(), StatusCode::OK);
 
-    let Some(validate_app) = support::authed_router().await else {
+    let Some(validate_app) = support::authed_router_without_provider().await else {
         return;
     };
 

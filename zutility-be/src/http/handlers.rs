@@ -982,7 +982,11 @@ async fn validate_reference_core(
             Err(error) if utility_type == "school_fees" => {
                 return Err(remita_lookup_error(error));
             }
-            Err(_) => {}
+            Err(_) => {
+                return Err(ApiError::service_unavailable(
+                    "the provider could not verify that account, try again",
+                ));
+            }
         }
     }
 

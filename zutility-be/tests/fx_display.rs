@@ -250,7 +250,8 @@ async fn missing_fx_row_returns_unavailable() {
     seed_usd_ngn(&pool, Decimal::from(1500)).await;
 
     let session = session_with_currency(&pool, "XOF").await;
-    let app = support::authed_app(pool.clone(), &session);
+    let config = support::app_config(None, 1440);
+    let app = support::authed_app_without_provider(pool.clone(), &config, &session);
     let _ = create_order(&app, 1000, "08000000002").await;
 
     let (status, body) = get_json(&app, "/api/v1/orders/history").await;
@@ -336,7 +337,8 @@ async fn every_money_dto_carries_the_display_block() {
     }
 
     let session = session_with_currency(&pool, "XOF").await;
-    let app = support::authed_app(pool.clone(), &session);
+    let config = support::app_config(None, 1440);
+    let app = support::authed_app_without_provider(pool.clone(), &config, &session);
 
     let created = create_order(&app, 1000, "08000000003").await;
     let order_id = created
@@ -414,7 +416,7 @@ async fn every_money_dto_carries_the_display_block() {
         serde_json::json!({"reference": "08000000003", "currency": "XOF"}),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::OK, "{validated}");
     assert_eq!(display_currency(&validated), Some("XOF"));
     assert_eq!(rate_available(&validated), Some(false));
     assert_eq!(display_amount(&validated), None);
