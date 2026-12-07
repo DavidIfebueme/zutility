@@ -79,6 +79,10 @@ fn default_dispatch_key_ttl_days() -> u32 {
     90
 }
 
+fn default_secrets_retention_days() -> u32 {
+    30
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct AppConfig {
     pub app_env: AppEnv,
@@ -137,6 +141,14 @@ pub struct AppConfig {
     pub dispatch_attest_public_key_file: Option<String>,
     #[serde(default = "default_dispatch_key_ttl_days")]
     pub dispatch_key_ttl_days: u32,
+    #[serde(default)]
+    pub secrets_kek_file: Option<String>,
+    #[serde(default)]
+    pub secrets_hmac_key_file: Option<String>,
+    #[serde(default)]
+    pub secrets_backfill: bool,
+    #[serde(default = "default_secrets_retention_days")]
+    pub secrets_retention_days: u32,
     pub zcash_rpc_mode: ZcashRpcMode,
     pub zcash_rpc_socket_path: String,
     pub zcash_rpc_url: String,
@@ -232,6 +244,12 @@ impl AppConfig {
         }
         if self.dispatch_seal_public_key_file.is_some() && self.dispatch_seal_kid.is_none() {
             anyhow::bail!("DISPATCH_SEAL_KID is required when the public key files are set");
+        }
+        if self.secrets_kek_file.is_some() != self.secrets_hmac_key_file.is_some() {
+            anyhow::bail!("SECRETS_KEK_FILE and SECRETS_HMAC_KEY_FILE must be set together");
+        }
+        if self.secrets_retention_days == 0 {
+            anyhow::bail!("SECRETS_RETENTION_DAYS must be greater than 0");
         }
         if let Some(ref v) = self.remita_api_key
             && v.expose_secret().trim().is_empty()

@@ -1,5 +1,6 @@
 use crate::domain::money::{CurrencyCode, Money};
 use crate::domain::order::{OrderStatus, OrderStatusTransition};
+use crate::domain::secrets::{SecretField, Secrets};
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
@@ -45,12 +46,15 @@ pub struct CreateOrderInput {
     pub utility_type: String,
     pub utility_slug: String,
     pub service_ref: String,
+    pub service_ref_secret: Option<Vec<u8>>,
+    pub service_ref_hmac: Option<Vec<u8>>,
     pub amount_ngn: i64,
     pub country_iso2: String,
     pub product_id: Option<Uuid>,
     pub settlement: Money,
     pub cost_amount: Decimal,
     pub inputs: BTreeMap<String, String>,
+    pub inputs_secret: Option<Vec<u8>>,
     pub fulfilment_kind: Option<String>,
     pub address_type: String,
     pub zec_amount: Decimal,
@@ -70,8 +74,11 @@ pub struct OrderRow {
     pub utility_type: String,
     pub utility_slug: String,
     pub service_ref: Option<String>,
+    pub service_ref_secret: Option<Vec<u8>>,
+    pub service_ref_hmac: Option<Vec<u8>>,
     pub masked_service_ref: Option<String>,
     pub masked_customer_name: Option<String>,
+    pub masked_customer_name_secret: Option<Vec<u8>>,
     pub sealed_blob: Option<Vec<u8>>,
     pub sealed_kid: Option<String>,
     pub sealed_aad: Option<Vec<u8>>,
@@ -104,12 +111,15 @@ pub struct OrderRow {
     pub completed_at: Option<DateTime<Utc>>,
     pub vtpass_request_id: Option<String>,
     pub delivery_token: Option<String>,
+    pub delivery_token_secret: Option<Vec<u8>>,
     pub ip_hash: Option<String>,
     pub metadata: Value,
     pub variation_code: Option<String>,
     pub provider: Option<String>,
     pub customer_name: Option<String>,
     pub user_id: Option<Uuid>,
+    pub inputs_secret: Option<Vec<u8>>,
+    pub secrets_shredded_at: Option<DateTime<Utc>>,
 }
 
 const ORDER_COLUMNS: &str =
@@ -122,7 +132,9 @@ const ORDER_COLUMNS: &str =
             expires_at, confirmed_at, completed_at, vtpass_request_id,
             delivery_token, ip_hash, metadata, variation_code, provider, customer_name, user_id,
             masked_service_ref, masked_customer_name, sealed_blob, sealed_kid, sealed_aad,
-            intent_id, held_since";
+            intent_id, held_since, service_ref_secret, service_ref_hmac,
+            delivery_token_secret, masked_customer_name_secret, inputs_secret,
+            secrets_shredded_at";
 
 impl OrderRow {
     pub fn status(&self) -> Result<OrderStatus> {
@@ -154,6 +166,90 @@ impl OrderRow {
             Some(money) => Ok(money),
             None => Money::from_ngn_whole(self.amount_ngn).map_err(Into::into),
         }
+    }
+
+    pub fn open_service_ref(&self, secrets: Option<&Secrets>) -> Result<Option<String>> {
+        open_string(
+            secrets,
+            self.id,
+            SecretField::ServiceRef,
+            &self.service_ref_secret,
+            self.service_ref.as_deref(),
+        )
+    }
+
+    pub fn open_delivery_token(&self, secrets: Option<&Secrets>) -> Result<Option<String>> {
+        open_string(
+            secrets,
+            self.id,
+            SecretField::DeliveryToken,
+            &self.delivery_token_secret,
+            self.delivery_token.as_deref(),
+        )
+    }
+
+    pub fn open_masked_customer_name(&self, secrets: Option<&Secrets>) -> Result<Option<String>> {
+        open_string(
+            secrets,
+            self.id,
+            SecretField::MaskedCustomerName,
+            &self.masked_customer_name_secret,
+            self.masked_customer_name.as_deref(),
+        )
+    }
+
+    pub fn open_inputs(&self, secrets: Option<&Secrets>) -> Result<BTreeMap<String, String>> {
+        let Some(blob) = &self.inputs_secret else {
+            return Ok(self.inputs.clone());
+        };
+
+        let Some(secrets) = secrets else {
+            return Err(anyhow!(
+                "sealed inputs are present but the secrets keys are not configured"
+            ));
+        };
+
+        let bytes = secrets.open(self.id, SecretField::Inputs, blob)?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+}
+
+fn open_string(
+    secrets: Option<&Secrets>,
+    order_id: Uuid,
+    field: SecretField,
+    envelope: &Option<Vec<u8>>,
+    plaintext: Option<&str>,
+) -> Result<Option<String>> {
+    let Some(blob) = envelope else {
+        return Ok(plaintext.map(str::to_owned));
+    };
+
+    let Some(secrets) = secrets else {
+        return Err(anyhow!(
+            "a sealed value is present but the secrets keys are not configured"
+        ));
+    };
+
+    let bytes = secrets.open(order_id, field, blob)?;
+    Ok(Some(String::from_utf8(bytes)?))
+}
+
+fn sealed_delivery_token(
+    secrets: Option<&Secrets>,
+    order_id: Uuid,
+    token: Option<&str>,
+) -> Result<(Option<String>, Option<Vec<u8>>)> {
+    let Some(token) = token else {
+        return Ok((None, None));
+    };
+
+    match secrets {
+        Some(secrets) => Ok((
+            None,
+            Some(secrets.seal(order_id, SecretField::DeliveryToken, token.as_bytes())?),
+        )),
+        None => Ok((Some(token.to_owned()), None)),
     }
 }
 
@@ -430,12 +526,23 @@ pub async fn latest_usd_ngn(pool: &PgPool) -> Result<Option<(Decimal, DateTime<U
 
 pub async fn insert_order_with_claimed_address(
     tx: &mut Transaction<'_, Postgres>,
+    order_id: Uuid,
     input: &CreateOrderInput,
     network: &str,
 ) -> Result<(Uuid, String)> {
-    let order_id = Uuid::new_v4();
     let deposit_address =
         claim_unused_deposit_address(tx, order_id, &input.address_type, network).await?;
+
+    let service_ref_column: Option<&str> = if input.service_ref_secret.is_some() {
+        None
+    } else {
+        Some(input.service_ref.as_str())
+    };
+    let inputs_column: Value = if input.inputs_secret.is_some() {
+        serde_json::json!({})
+    } else {
+        serde_json::to_value(&input.inputs)?
+    };
 
     sqlx::query(
         "INSERT INTO orders (
@@ -445,6 +552,8 @@ pub async fn insert_order_with_claimed_address(
             utility_type,
             utility_slug,
             service_ref,
+            service_ref_secret,
+            service_ref_hmac,
             amount_ngn,
             country_iso2,
             product_id,
@@ -453,6 +562,7 @@ pub async fn insert_order_with_claimed_address(
             cost_currency,
             cost_amount,
             inputs,
+            inputs_secret,
             fulfilment_kind,
             deposit_address,
             address_type,
@@ -465,7 +575,7 @@ pub async fn insert_order_with_claimed_address(
             variation_code
          ) VALUES (
             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-            $19, $20, $21, $22, $23, $24
+            $19, $20, $21, $22, $23, $24, $25, $26, $27
          )",
     )
     .bind(order_id)
@@ -473,7 +583,9 @@ pub async fn insert_order_with_claimed_address(
     .bind(&input.access_token_hash)
     .bind(&input.utility_type)
     .bind(&input.utility_slug)
-    .bind(&input.service_ref)
+    .bind(service_ref_column)
+    .bind(&input.service_ref_secret)
+    .bind(&input.service_ref_hmac)
     .bind(input.amount_ngn)
     .bind(&input.country_iso2)
     .bind(input.product_id)
@@ -481,7 +593,8 @@ pub async fn insert_order_with_claimed_address(
     .bind(input.settlement.amount())
     .bind(CurrencyCode::Ngn.iso())
     .bind(input.cost_amount)
-    .bind(serde_json::to_value(&input.inputs)?)
+    .bind(inputs_column)
+    .bind(&input.inputs_secret)
     .bind(&input.fulfilment_kind)
     .bind(&deposit_address)
     .bind(&input.address_type)
@@ -566,6 +679,7 @@ pub struct SealedOrderInput {
     pub variation_code: Option<String>,
     pub masked_service_ref: String,
     pub masked_customer_name: Option<String>,
+    pub masked_customer_name_secret: Option<Vec<u8>>,
     pub sealed_blob: Vec<u8>,
     pub sealed_kid: String,
     pub sealed_aad: Vec<u8>,
@@ -597,10 +711,7 @@ impl DispatchKeyRow {
     }
 }
 
-pub async fn insert_order_intent(
-    pool: &PgPool,
-    intent: &NewOrderIntent,
-) -> Result<OrderIntentRow> {
+pub async fn insert_order_intent(pool: &PgPool, intent: &NewOrderIntent) -> Result<OrderIntentRow> {
     let row = sqlx::query(&format!(
         "INSERT INTO order_intents (
             user_id, nonce, kid, product_id, utility_type, utility_slug, country_iso2,
@@ -721,12 +832,18 @@ pub async fn list_published_dispatch_keys(
 
 pub async fn insert_sealed_order_with_claimed_address(
     tx: &mut Transaction<'_, Postgres>,
+    order_id: Uuid,
     input: &SealedOrderInput,
     network: &str,
 ) -> Result<(Uuid, String)> {
-    let order_id = Uuid::new_v4();
     let deposit_address =
         claim_unused_deposit_address(tx, order_id, &input.address_type, network).await?;
+
+    let masked_name_column: Option<&str> = if input.masked_customer_name_secret.is_some() {
+        None
+    } else {
+        input.masked_customer_name.as_deref()
+    };
 
     sqlx::query(
         "INSERT INTO orders (
@@ -734,11 +851,11 @@ pub async fn insert_sealed_order_with_claimed_address(
             amount_ngn, country_iso2, product_id, settlement_currency, settlement_amount,
             cost_currency, cost_amount, inputs, fulfilment_kind, deposit_address, address_type,
             zec_amount, zec_rate_id, required_confs, expires_at, metadata, variation_code,
-            intent_id, masked_service_ref, masked_customer_name, sealed_blob, sealed_kid,
-            sealed_aad
+            intent_id, masked_service_ref, masked_customer_name, masked_customer_name_secret,
+            sealed_blob, sealed_kid, sealed_aad
          ) VALUES (
             $1, $2, $3, $4, $5, NULL, $6, $7, $8, $9, $10, $11, $12, '{}', $13, $14, $15,
-            $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27
+            $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28
          )",
     )
     .bind(order_id)
@@ -764,7 +881,8 @@ pub async fn insert_sealed_order_with_claimed_address(
     .bind(&input.variation_code)
     .bind(input.intent_id)
     .bind(&input.masked_service_ref)
-    .bind(&input.masked_customer_name)
+    .bind(masked_name_column)
+    .bind(&input.masked_customer_name_secret)
     .bind(&input.sealed_blob)
     .bind(&input.sealed_kid)
     .bind(&input.sealed_aad)
@@ -996,6 +1114,7 @@ pub async fn update_order_payment(
 
 pub async fn complete_order(
     pool: &PgPool,
+    secrets: Option<&Secrets>,
     order_id: Uuid,
     delivery_token: Option<&str>,
     vtpass_request_id: Option<&str>,
@@ -1018,17 +1137,20 @@ pub async fn complete_order(
 
     let from_status: String = current.try_get("status")?;
     let reference: Option<String> = current.try_get("vtpass_request_id")?;
+    let (token_column, token_secret) = sealed_delivery_token(secrets, order_id, delivery_token)?;
 
     let rows_affected = sqlx::query(
         "UPDATE orders
          SET status = 'completed',
              completed_at = now(),
              delivery_token = COALESCE($2, delivery_token),
-             vtpass_request_id = COALESCE($3, vtpass_request_id)
-         WHERE id = $1 AND status = $4",
+             delivery_token_secret = COALESCE($3, delivery_token_secret),
+             vtpass_request_id = COALESCE($4, vtpass_request_id)
+         WHERE id = $1 AND status = $5",
     )
     .bind(order_id)
-    .bind(delivery_token)
+    .bind(token_column)
+    .bind(token_secret)
     .bind(vtpass_request_id)
     .bind(&from_status)
     .execute(tx.as_mut())
@@ -1295,6 +1417,7 @@ pub async fn store_order_receipt_url(
 
 pub async fn complete_flagged_school_fee_order(
     pool: &PgPool,
+    secrets: Option<&Secrets>,
     order_id: Uuid,
     delivery_token: Option<&str>,
     provider_request_id: Option<&str>,
@@ -1319,17 +1442,20 @@ pub async fn complete_flagged_school_fee_order(
 
     let from_status: String = current.try_get("status")?;
     let reference: Option<String> = current.try_get("vtpass_request_id")?;
+    let (token_column, token_secret) = sealed_delivery_token(secrets, order_id, delivery_token)?;
 
     let rows_affected = sqlx::query(
         "UPDATE orders
          SET status = 'completed',
              delivery_token = COALESCE($2, delivery_token),
-             vtpass_request_id = COALESCE($3, vtpass_request_id),
+             delivery_token_secret = COALESCE($3, delivery_token_secret),
+             vtpass_request_id = COALESCE($4, vtpass_request_id),
              completed_at = now()
-         WHERE id = $1 AND status = $4",
+         WHERE id = $1 AND status = $5",
     )
     .bind(order_id)
-    .bind(delivery_token)
+    .bind(token_column)
+    .bind(token_secret)
     .bind(provider_request_id)
     .bind(&from_status)
     .execute(tx.as_mut())
@@ -1355,12 +1481,19 @@ pub async fn complete_flagged_school_fee_order(
     Ok(rows_affected > 0)
 }
 
-pub async fn active_school_fee_order_exists(pool: &PgPool, service_ref: &str) -> Result<bool> {
+pub async fn active_school_fee_order_exists(
+    pool: &PgPool,
+    service_ref_hmac: &[u8],
+    plaintext_fallback: &str,
+) -> Result<bool> {
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(
             SELECT 1 FROM orders
             WHERE utility_type = 'school_fees'
-              AND service_ref = $1
+              AND (
+                  service_ref_hmac = $1
+                  OR (service_ref_hmac IS NULL AND service_ref = $2)
+              )
               AND status IN (
                   'awaiting_payment',
                   'payment_detected',
@@ -1370,11 +1503,39 @@ pub async fn active_school_fee_order_exists(pool: &PgPool, service_ref: &str) ->
               )
         )",
     )
-    .bind(service_ref)
+    .bind(service_ref_hmac)
+    .bind(plaintext_fallback)
     .fetch_one(pool)
     .await?;
 
     Ok(exists)
+}
+
+pub async fn find_school_fee_order_by_rrr(
+    pool: &PgPool,
+    service_ref_hmac: Option<&[u8]>,
+    plaintext_fallback: &str,
+) -> Result<Option<OrderRow>> {
+    let row = sqlx::query(&format!(
+        "SELECT {ORDER_COLUMNS}
+         FROM orders
+         WHERE utility_type = 'school_fees'
+           AND (
+               service_ref_hmac = $1
+               OR (service_ref_hmac IS NULL AND service_ref = $2)
+           )
+           AND status IN (
+               'utility_dispatching', 'completed', 'failed', 'reversed', 'flagged_for_review'
+           )
+         ORDER BY created_at DESC
+         LIMIT 1"
+    ))
+    .bind(service_ref_hmac)
+    .bind(plaintext_fallback)
+    .fetch_optional(pool)
+    .await?;
+
+    row.map(map_order_row).transpose()
 }
 
 pub async fn dispatch_started_at(pool: &PgPool, order_id: Uuid) -> Result<Option<DateTime<Utc>>> {
@@ -1453,6 +1614,7 @@ pub async fn find_order_for_webhook(pool: &PgPool, reference: &str) -> Result<Op
 
 pub async fn record_webhook_and_transition(
     tx: &mut Transaction<'_, Postgres>,
+    secrets: Option<&Secrets>,
     provider: &str,
     event_key: &str,
     order_id: Uuid,
@@ -1476,18 +1638,23 @@ pub async fn record_webhook_and_transition(
         return Ok(WebhookTransitionOutcome::Recorded);
     };
 
+    let (token_column, token_secret) =
+        sealed_delivery_token(secrets, order_id, transition.delivery_token.as_deref())?;
+
     let updated = sqlx::query(
         "UPDATE orders
          SET status = $3,
              delivery_token = COALESCE($4, delivery_token),
+             delivery_token_secret = COALESCE($6, delivery_token_secret),
              vtpass_request_id = COALESCE($5, vtpass_request_id)
          WHERE id = $1 AND status = $2",
     )
     .bind(order_id)
     .bind(&transition.from_status)
     .bind(&transition.to_status)
-    .bind(&transition.delivery_token)
+    .bind(token_column)
     .bind(&transition.provider_reference)
+    .bind(token_secret)
     .execute(tx.as_mut())
     .await?
     .rows_affected();
@@ -2467,8 +2634,11 @@ fn map_order_row(row: sqlx::postgres::PgRow) -> Result<OrderRow> {
         utility_type: row.try_get("utility_type")?,
         utility_slug: row.try_get("utility_slug")?,
         service_ref: row.try_get("service_ref")?,
+        service_ref_secret: row.try_get("service_ref_secret")?,
+        service_ref_hmac: row.try_get("service_ref_hmac")?,
         masked_service_ref: row.try_get("masked_service_ref")?,
         masked_customer_name: row.try_get("masked_customer_name")?,
+        masked_customer_name_secret: row.try_get("masked_customer_name_secret")?,
         sealed_blob: row.try_get("sealed_blob")?,
         sealed_kid: row.try_get("sealed_kid")?,
         sealed_aad: row.try_get("sealed_aad")?,
@@ -2501,12 +2671,15 @@ fn map_order_row(row: sqlx::postgres::PgRow) -> Result<OrderRow> {
         completed_at: row.try_get("completed_at")?,
         vtpass_request_id: row.try_get("vtpass_request_id")?,
         delivery_token: row.try_get("delivery_token")?,
+        delivery_token_secret: row.try_get("delivery_token_secret")?,
         ip_hash: row.try_get("ip_hash")?,
         metadata: row.try_get("metadata")?,
         variation_code: row.try_get("variation_code")?,
         provider: row.try_get("provider")?,
         customer_name: row.try_get("customer_name")?,
         user_id: row.try_get("user_id")?,
+        inputs_secret: row.try_get("inputs_secret")?,
+        secrets_shredded_at: row.try_get("secrets_shredded_at")?,
     })
 }
 
