@@ -1418,6 +1418,8 @@ fn start_secrets_maintenance(state: HttpState, config: AppConfig, pool: PgPool) 
         secrets_maintenance::SecretsRetention::new(config.secrets_retention_days.max(1));
 
     tokio::spawn(async move {
+        let mut heartbeat = interval(Duration::from_secs(60));
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut backfill_ticker = interval(Duration::from_secs(60));
         backfill_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut retention_ticker = interval(Duration::from_secs(600));
@@ -1425,6 +1427,10 @@ fn start_secrets_maintenance(state: HttpState, config: AppConfig, pool: PgPool) 
 
         loop {
             tokio::select! {
+                _ = heartbeat.tick() => {
+                    jobs.mark_alive("secrets_backfill");
+                    jobs.mark_alive("secrets_retention");
+                }
                 _ = backfill_ticker.tick() => {
                     jobs.mark_alive("secrets_backfill");
                     if let Some(backfill) = &backfill {
