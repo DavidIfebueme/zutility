@@ -31,6 +31,7 @@ No account approval, no identity documents, no card on file. Each order gets its
 flowchart LR
     FE["Next.js app<br/>app router, Tailwind, zustand"]
     BE["Rust API<br/>axum, sqlx, tokio"]
+    GW["Provider gateway<br/>stateless, no database"]
     DB[("PostgreSQL")]
     W["zingolib wallet"]
     IDX["lightwalletd"]
@@ -38,23 +39,28 @@ flowchart LR
     P1["Inlomax"]
     P2["VTPass"]
     P3["Remita Collections"]
+    P4["DT One"]
 
-    FE -->|REST and WebSocket| BE
+    FE -->|REST, WebSocket, HPKE-sealed payloads| BE
     BE --> DB
+    BE -->|Unix socket| GW
+    GW --> P1
+    GW --> P2
+    GW --> P3
+    GW --> P4
     BE --> W
     W --> IDX
     IDX --> NODE
-    BE --> P1
-    BE --> P2
-    BE --> P3
 ```
 
 - **Order engine.** One row per order, driven by a state machine. Transitions are compare-and-set, so a restart or a double tick cannot move an order twice.
 - **Payment detection.** The orchestrator scans wallet notes once per tick and groups them by recipient address. An order is credited only by a note sent to its own address, never by a timestamp scan.
 - **Confirmations.** Counted from the block height of the note. Order state moves once the threshold is reached, not when the wallet first sees the note.
-- **Dispatch.** Provider calls are guarded so a retried tick cannot pay a bill twice. A permanent provider rejection flags the order for review. An unresolved dispatch fails after 24 hours.
+- **Provider gateway.** Every outbound provider call runs in a separate stateless process over a Unix socket. The API holds no provider credentials, and the gateway holds no database handle. A gateway failure fails the deploy rather than shipping an API that cannot dispatch.
+- **Sealed dispatch.** For products marked `sealed_dispatch`, the browser seals the customer identifier to the gateway with HPKE. The API stores ciphertext, a server-issued intent binds it to one user, product and amount, and an Ed25519 attestation proves the account was validated before the order was created. The gateway decrypts only at the provider call. It ships dark.
+- **At rest.** The school fee RRR, delivery token, masked name and inputs are encrypted with a per-row data key wrapped by a master key. A blind index keeps the duplicate-RRR guard. A backfill seals old rows and clears every plaintext copy, including the audit reference.
 - **Gifts.** A prepaid utility gift with a claim link, a claim window, and a fallback recipient if nobody claims it.
-- **Rates.** A live ZEC rate against the local currency, with snapshots, so every order stores the rate it was quoted at.
+- **Rates.** A ZEC/USD median from CoinGecko, Bitfinex, Kraken and Coinbase, plus African FX rates, with snapshots, so every order stores the rate it was quoted at.
 
 ## Built with
 
@@ -65,7 +71,9 @@ flowchart LR
 | Zcash | zingolib 8.0.0 (NU7), lightwalletd, Zakura |
 | Frontend | Next.js 15, React 19, TypeScript 5, Tailwind 4 |
 | State | zustand, zod at form boundaries |
-| Providers | Inlomax, VTPass, Remita Collections |
+| Providers | Inlomax, VTPass, Remita Collections, DT One |
+| Provider dispatch | stateless gateway over a Unix socket |
+| Infrastructure | AWS EC2, nginx, systemd, Vercel |
 | Payments | ZEC, shielded |
 
 ## Repository layout
@@ -74,9 +82,11 @@ flowchart LR
 zutility/
 ├── zutility-be/          Rust API, order engine, payment detection
 │   ├── src/
-│   │   ├── domain/       order state machine, gifts
+│   │   ├── bin/dispatch.rs   provider gateway binary
+│   │   ├── dispatch/     gateway protocol, client, sealing, keys
+│   │   ├── domain/       order state machine, gifts, money, secrets
 │   │   ├── http/         handlers, middleware, auth
-│   │   ├── integrations/ zcash, Inlomax, VTPass, Remita
+│   │   ├── integrations/ zcash, Inlomax, VTPass, Remita, DT One
 │   │   ├── runtime/      orchestrator and background workers
 │   │   └── db/           queries and transactions
 │   ├── migrations/       append-only SQL migrations
@@ -85,7 +95,7 @@ zutility/
 │   ├── app/(marketing)/  landing and public pages
 │   ├── app/(app)/        dashboard, pay flow, gifts, history
 │   ├── components/       UI and marketing components
-│   └── lib/              API client, types, helpers
+│   └── lib/              API client, types, helpers, HPKE sealing
 ├── deploy/               node and service units
 └── docs/                 architecture and API reference
 ```
@@ -102,7 +112,16 @@ cp .env.example .env          # database URL, JWT secret, provider keys
 cargo run
 ```
 
-The API listens on `127.0.0.1:3001`. `GET /ops/health/ready` reports database, wallet, and indexer health.
+The API listens on `127.0.0.1:3001`. `GET /ops/health/ready` reports database, wallet, indexer, rate and job health.
+
+Provider calls go through the gateway, so run it in a second terminal:
+
+```bash
+cd zutility-be
+DISPATCH_SOCKET=/run/zutility/dispatch.sock cargo run --bin dispatch
+```
+
+Without it, validate and purchase fail closed.
 
 For local work without a real indexer, set `ZCASH_BACKEND=mock`. Production refuses to start without a real backend or on a chain mismatch.
 
@@ -133,7 +152,13 @@ The backend reads its configuration from the environment. `zutility-be/.env.exam
 | `ZCASH_NETWORK` | `testnet` or `mainnet` |
 | `ZINGO_INDEXER_URI` | lightwalletd gRPC endpoint |
 | `REQUIRED_CONFS_SHIELDED`, `REQUIRED_CONFS_TRANSPARENT` | confirmation thresholds |
-| `INLOMAX_*`, `VTPASS_*`, `REMITA_COLLECTIONS_*` | provider credentials |
+| `INLOMAX_*`, `VTPASS_*`, `REMITA_COLLECTIONS_*`, `DTONE_*` | provider credentials |
+| `DISPATCH_SOCKET` | Unix socket the API and gateway share |
+| `DISPATCH_SEAL_KEY_FILE`, `DISPATCH_ATTEST_KEY_FILE` | gateway private keys, mode 0400 |
+| `DISPATCH_SEAL_PUBLIC_KEY_FILE`, `DISPATCH_ATTEST_PUBLIC_KEY_FILE` | API public keys |
+| `DISPATCH_SEAL_KID` | published key id, for example `2026-12-a` |
+| `SECRETS_KEK_FILE`, `SECRETS_HMAC_KEY_FILE` | at-rest master keys, mode 0400 |
+| `SECRETS_RETENTION_DAYS`, `SECRETS_BACKFILL` | shred window and one-time backfill switch |
 
 ## Tests
 
