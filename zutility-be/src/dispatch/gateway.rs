@@ -223,22 +223,25 @@ impl SealedGateway {
         )
         .map_err(ProviderError::outage)?;
 
+        let service_ref = plaintext.service_ref;
+        let inputs = plaintext.inputs;
+
         let request = UtilityPurchaseRequest {
             order_id: relay.order_id,
             request_id: relay.request_id.clone(),
             context: crate::integrations::utility_provider::ProviderContext {
                 utility_type: relay.utility_type.clone(),
                 service_id: relay.utility_slug.clone(),
-                billers_code: plaintext.service_ref,
+                billers_code: service_ref.clone(),
                 variation_code: relay.variation_code.clone(),
                 meter_type: relay.meter_type.clone(),
-                phone: None,
+                phone: Some(service_ref),
             },
             cost_ngn: relay.cost_ngn,
             settlement: relay.settlement,
             product_id: relay.provider_product_id.clone(),
             external_id: relay.external_id.clone(),
-            inputs: plaintext.inputs,
+            inputs,
             metadata: serde_json::json!({
                 "utility_type": relay.utility_type,
                 "meter_type": relay.meter_type,
