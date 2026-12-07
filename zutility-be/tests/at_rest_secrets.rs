@@ -219,12 +219,12 @@ async fn insert_legacy_school_fee_order(
             id, status, access_token_hash, utility_type, utility_slug, service_ref,
             amount_ngn, country_iso2, delivery_token, masked_customer_name, inputs,
             deposit_address, address_type, zec_amount, zec_rate_id, required_confs,
-            expires_at, metadata
+            expires_at, metadata, vtpass_request_id
          ) VALUES (
             $1, 'awaiting_payment', 'legacy-hash', 'school_fees', 'school-fees', $2,
             $3, 'NG', $4, $5, $6::jsonb,
             $7, 'shielded', 1, $8, 2,
-            now() + interval '20 minutes', '{}'
+            now() + interval '20 minutes', '{}', $2
          )",
     )
     .bind(order_id)
@@ -638,6 +638,10 @@ async fn retention_shreds_past_dispute_orders_and_keeps_the_row() {
     assert_eq!(order.delivery_token_secret, None);
     assert_eq!(order.masked_customer_name_secret, None);
     assert_eq!(order.inputs_secret, None);
+    assert_eq!(
+        order.vtpass_request_id, None,
+        "the retention must clear the provider reference"
+    );
     assert_eq!(
         order
             .open_service_ref(Some(&secrets))
