@@ -129,6 +129,7 @@ async fn only_one_concurrent_claim_wins() {
             let mut tx = pool.begin().await.expect("begin");
             let won = db::claim_gift_tx(
                 &mut tx,
+                None,
                 gift_id,
                 &format!("08000000{index:03}"),
                 Some("Recipient"),
@@ -176,7 +177,7 @@ async fn claim_and_cancel_cannot_both_win() {
     let gift_id = fixture.gift_id;
     let claim = tokio::spawn(async move {
         let mut tx = claim_pool.begin().await.expect("begin");
-        let won = db::claim_gift_tx(&mut tx, gift_id, "08000000001", None)
+        let won = db::claim_gift_tx(&mut tx, None, gift_id, "08000000001", None)
             .await
             .expect("claim query");
 
@@ -234,7 +235,7 @@ async fn claim_and_expiry_cannot_both_win() {
     let gift_id = fixture.gift_id;
     let claim = tokio::spawn(async move {
         let mut tx = claim_pool.begin().await.expect("begin");
-        let won = db::claim_gift_tx(&mut tx, gift_id, "08000000000", None)
+        let won = db::claim_gift_tx(&mut tx, None, gift_id, "08000000000", None)
             .await
             .expect("claim query");
 

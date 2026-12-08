@@ -267,19 +267,20 @@ pub async fn create_order(
     let mut service_ref_hmac: Option<Vec<u8>> = None;
     let mut inputs_secret: Option<Vec<u8>> = None;
 
-    if payload.utility_type == "school_fees" {
-        let Some(secrets) = state.secrets.as_deref() else {
-            return Err(ApiError::service_unavailable(
-                "school fees are temporarily unavailable",
-            ));
-        };
+    if payload.utility_type == "school_fees" && state.secrets.is_none() {
+        return Err(ApiError::service_unavailable(
+            "school fees are temporarily unavailable",
+        ));
+    }
 
+    if let Some(secrets) = state.secrets.as_deref() {
         let trimmed = payload.service_ref.trim();
         let hmac = secrets.blind_index(trimmed);
 
-        if db::active_school_fee_order_exists(&state.pool, &hmac, trimmed)
-            .await
-            .map_err(internal_err)?
+        if payload.utility_type == "school_fees"
+            && db::active_school_fee_order_exists(&state.pool, &hmac, trimmed)
+                .await
+                .map_err(internal_err)?
         {
             return Err(ApiError::conflict(
                 "an open order already exists for this RRR",
@@ -2843,6 +2844,7 @@ mod tests {
             variation_code: None,
             provider: None,
             customer_name: None,
+            customer_name_secret: None,
             user_id: None,
             inputs_secret: None,
             secrets_shredded_at: None,

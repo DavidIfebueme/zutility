@@ -26,7 +26,10 @@ pub fn normalize(
 }
 
 pub fn requires_provider_validation(utility_type: &str) -> bool {
-    matches!(utility_type, "electricity" | "dstv" | "gotv" | "startimes")
+    matches!(
+        utility_type,
+        "electricity" | "dstv" | "gotv" | "startimes" | "school_fees"
+    )
 }
 
 fn normalize_nigeria(utility_type: &str, raw: &str) -> Result<String, ServiceRefError> {
@@ -74,10 +77,10 @@ mod tests {
 
     #[test]
     fn only_account_products_require_provider_validation() {
-        for utility_type in ["electricity", "dstv", "gotv", "startimes"] {
+        for utility_type in ["electricity", "dstv", "gotv", "startimes", "school_fees"] {
             assert!(requires_provider_validation(utility_type), "{utility_type}");
         }
-        for utility_type in ["airtime", "data", "waec", "jamb", "showmax", "school_fees"] {
+        for utility_type in ["airtime", "data", "waec", "jamb", "showmax"] {
             assert!(
                 !requires_provider_validation(utility_type),
                 "{utility_type}"

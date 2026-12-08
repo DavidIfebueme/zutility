@@ -439,15 +439,22 @@ async fn deliver_expired_gift(
     order: &db::OrderRow,
 ) -> Result<()> {
     let pool = &state.pool;
-    let fallback = gift
-        .fallback_service_ref
+    let fallback = gift.open_fallback_service_ref(state.secrets.as_deref())?;
+    let fallback = fallback
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
 
     match fallback {
         Some(service_ref) => {
-            db::update_order_service_ref(pool, order.id, service_ref, None).await?;
+            db::update_order_service_ref(
+                pool,
+                state.secrets.as_deref(),
+                order.id,
+                service_ref,
+                None,
+            )
+            .await?;
             db::update_order_status_cas(
                 pool,
                 order.id,
@@ -739,11 +746,12 @@ pub fn purchase_request_for(
 
     let service_ref = order.open_service_ref(secrets)?;
     let inputs = order.open_inputs(secrets)?;
+    let customer_name = order.open_customer_name(secrets)?;
 
     let metadata = match product {
         Some(product) => serde_json::json!({
             "utility_type": order.utility_type,
-            "customer_name": order.customer_name,
+            "customer_name": customer_name,
             "meter_type": order.metadata.get("meter_type"),
             "variation_code": order.variation_code,
             "amount_kind": product.amount_kind,
@@ -1437,10 +1445,10 @@ fn start_secrets_maintenance(state: HttpState, config: AppConfig, pool: PgPool) 
                         match backfill.run_once(&pool, &secrets).await {
                             Ok(0) => {}
                             Ok(converted) => {
-                                tracing::info!(converted, "school fee secrets backfill batch finished");
+                                tracing::info!(converted, "secrets backfill batch finished");
                             }
                             Err(error) => {
-                                tracing::warn!(error = %error, "school fee secrets backfill failed");
+                                tracing::warn!(error = %error, "secrets backfill failed");
                             }
                         }
                     }

@@ -762,3 +762,133 @@ async fn a_wrong_key_cannot_read_a_sealed_order() {
 
     delete_order(&pool, order_id).await;
 }
+
+#[tokio::test]
+async fn the_backfill_encrypts_every_product_and_gift_rows() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let secrets = support::load_secrets();
+    let Some(session) = support::session(&pool).await else {
+        return;
+    };
+
+    let order_id = Uuid::new_v4();
+    let address = format!("zu-legacy-{}", Uuid::new_v4().simple());
+    let rate_id = insert_rate_snapshot(&pool).await;
+
+    sqlx::query(
+        "INSERT INTO deposit_addresses (address, address_type, network, used)
+         VALUES ($1, 'shielded', 'testnet', false)",
+    )
+    .bind(&address)
+    .execute(&pool)
+    .await
+    .expect("legacy deposit address");
+
+    sqlx::query(
+        "INSERT INTO orders (
+            id, status, access_token_hash, utility_type, utility_slug, service_ref,
+            amount_ngn, country_iso2, delivery_token, masked_customer_name, customer_name,
+            inputs, deposit_address, address_type, zec_amount, zec_rate_id, required_confs,
+            expires_at, metadata
+         ) VALUES (
+            $1, 'completed', 'legacy-hash', 'airtime', 'mtn', $2,
+            200, 'NG', $3, $4, $5,
+            $6::jsonb, $7, 'shielded', 1, $8, 2,
+            now() + interval '20 minutes', '{}'
+         )",
+    )
+    .bind(order_id)
+    .bind("09066033744")
+    .bind("TOKEN-1234")
+    .bind("Ada O.")
+    .bind("Ada Obi")
+    .bind(json!({"plan": "mtn-200"}).to_string())
+    .bind(&address)
+    .bind(rate_id)
+    .execute(&pool)
+    .await
+    .expect("legacy airtime order");
+
+    let gift_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO gift_invites (
+            id, code_hash, sender_user_id, utility_type, utility_slug, amount_ngn,
+            claim_window_hours, fallback_service_ref, status, claimed_service_ref,
+            claimed_customer_name, claimed_at
+         ) VALUES (
+            $1, $2, $3, 'airtime', 'mtn', 200,
+            24, $4, 'claimed', $5,
+            $6, now()
+         )",
+    )
+    .bind(gift_id)
+    .bind(format!("legacy-gift-{}", gift_id.simple()))
+    .bind(session.user_id)
+    .bind("08012345678")
+    .bind("08087654321")
+    .bind("Bola")
+    .execute(&pool)
+    .await
+    .expect("legacy gift");
+
+    let converted = SecretsBackfill::new(50)
+        .run_once(&pool, &secrets)
+        .await
+        .expect("backfill");
+    assert!(converted >= 2, "{converted} rows converted");
+
+    let order = load_order(&pool, order_id).await;
+    assert_eq!(order.service_ref, None);
+    assert_eq!(order.delivery_token, None);
+    assert_eq!(order.customer_name, None);
+    assert_eq!(
+        order
+            .open_service_ref(Some(&secrets))
+            .expect("open reference")
+            .as_deref(),
+        Some("09066033744")
+    );
+    assert_eq!(
+        order
+            .open_delivery_token(Some(&secrets))
+            .expect("open token")
+            .as_deref(),
+        Some("TOKEN-1234")
+    );
+    assert_eq!(
+        order
+            .open_customer_name(Some(&secrets))
+            .expect("open name")
+            .as_deref(),
+        Some("Ada Obi")
+    );
+
+    let gift = db::find_gift_by_id(&pool, gift_id)
+        .await
+        .expect("gift lookup")
+        .expect("gift exists");
+    assert_eq!(gift.fallback_service_ref, None);
+    assert_eq!(gift.claimed_service_ref, None);
+    assert_eq!(gift.claimed_customer_name, None);
+    assert_eq!(
+        gift.open_fallback_service_ref(Some(&secrets))
+            .expect("open fallback")
+            .as_deref(),
+        Some("08012345678")
+    );
+    assert_eq!(
+        gift.open_claimed_service_ref(Some(&secrets))
+            .expect("open claimed")
+            .as_deref(),
+        Some("08087654321")
+    );
+
+    sqlx::query("DELETE FROM gift_invites WHERE id = $1")
+        .bind(gift_id)
+        .execute(&pool)
+        .await
+        .expect("clear gift");
+    delete_order(&pool, order_id).await;
+}

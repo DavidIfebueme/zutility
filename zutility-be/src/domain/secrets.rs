@@ -28,7 +28,11 @@ pub enum SecretField {
     ServiceRef,
     DeliveryToken,
     MaskedCustomerName,
+    CustomerName,
     Inputs,
+    GiftFallbackServiceRef,
+    GiftClaimedServiceRef,
+    GiftClaimedCustomerName,
 }
 
 impl SecretField {
@@ -37,7 +41,11 @@ impl SecretField {
             Self::ServiceRef => "service_ref",
             Self::DeliveryToken => "delivery_token",
             Self::MaskedCustomerName => "masked_customer_name",
+            Self::CustomerName => "customer_name",
             Self::Inputs => "inputs",
+            Self::GiftFallbackServiceRef => "gift_fallback_service_ref",
+            Self::GiftClaimedServiceRef => "gift_claimed_service_ref",
+            Self::GiftClaimedCustomerName => "gift_claimed_customer_name",
         }
     }
 }
