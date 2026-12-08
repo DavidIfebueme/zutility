@@ -11,7 +11,7 @@
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-14130f?style=flat-square&logo=rust&logoColor=white">
   <img alt="Axum" src="https://img.shields.io/badge/Axum-0.8-14130f?style=flat-square">
   <img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-16-336791?style=flat-square&logo=postgresql&logoColor=white">
-  <img alt="Next.js" src="https://img.shields.io/badge/Next.js-15-14130f?style=flat-square&logo=nextdotjs&logoColor=white">
+  <img alt="Next.js" src="https://img.shields.io/badge/Next.js-16-14130f?style=flat-square&logo=nextdotjs&logoColor=white">
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5-3178c6?style=flat-square&logo=typescript&logoColor=white">
   <img alt="Zcash" src="https://img.shields.io/badge/Zcash-NU7-f4b728?style=flat-square&logo=zcash&logoColor=black">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-14130f?style=flat-square">
@@ -69,7 +69,7 @@ flowchart LR
 | Backend | Rust 2024, axum 0.8, sqlx 0.8, tokio |
 | Database | PostgreSQL 16 |
 | Zcash | zingolib 8.0.0 (NU7), lightwalletd, Zakura |
-| Frontend | Next.js 15, React 19, TypeScript 5, Tailwind 4 |
+| Frontend | Next.js 16, React 19, TypeScript 5, Tailwind 4 |
 | State | zustand, zod at form boundaries |
 | Providers | Inlomax, VTPass, Remita Collections, DT One |
 | Provider dispatch | stateless gateway over a Unix socket |

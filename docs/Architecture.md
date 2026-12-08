@@ -55,7 +55,7 @@ the school fee RRR, delivery token, masked name and inputs are encrypted with a 
 
 ## frontend
 
-Next.js 15, React 19, TypeScript, Tailwind 4, zustand, zod.
+Next.js 16, React 19, TypeScript, Tailwind 4, zustand, zod.
 
 - `app/(marketing)` — landing, how-it-works, support, waitlist.
 - `app/(auth)` — login, signup, password flows, verification.
