@@ -1083,6 +1083,24 @@ async fn dispatching_records_the_attempt_before_the_call() {
     assert_eq!(request_id, "inl-abc-a1-12345678");
     assert_eq!(status, "in_flight");
 
+    assert!(
+        db::complete_order(&pool, None, order_id, None, Some("INL|REF"))
+            .await
+            .expect("complete")
+    );
+
+    let (status, resolved, reference): (String, bool, Option<String>) = sqlx::query_as(
+        "SELECT status, resolved_at IS NOT NULL, provider_reference
+         FROM dispatch_attempts WHERE order_id = $1",
+    )
+    .bind(order_id)
+    .fetch_one(&pool)
+    .await
+    .expect("resolved attempt");
+    assert_eq!(status, "accepted");
+    assert!(resolved);
+    assert_eq!(reference.as_deref(), Some("INL|REF"));
+
     delete_remedy_order(&pool, order_id, &address).await;
 }
 
