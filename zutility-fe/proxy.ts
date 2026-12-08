@@ -61,7 +61,7 @@ function currencyBranch(request: NextRequest) {
   return response
 }
 
-export function middleware(request: NextRequest) {
+export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
   if (matchesRoute(pathname, APP_ROUTES)) return authGuard(request)
   if (matchesRoute(pathname, CURRENCY_ROUTES)) return currencyBranch(request)
