@@ -206,6 +206,10 @@ pub trait UtilityProvider: Send + Sync {
 
     async fn requery(&self, request_id: &str) -> Result<RequeryResponse, ProviderError>;
 
+    async fn balance(&self) -> Result<Option<Decimal>, ProviderError> {
+        Ok(None)
+    }
+
     async fn query_transaction(
         &self,
         transaction_key: &str,

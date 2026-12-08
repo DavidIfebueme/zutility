@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use axum::http::HeaderMap;
+use rust_decimal::Decimal;
 
 use crate::config::AppConfig;
 use crate::integrations::{
@@ -233,6 +234,10 @@ impl ProviderDispatcher {
         provider: &str,
     ) -> Result<Arc<dyn UtilityProvider>, ProviderError> {
         self.clients.provider_for_name(provider)
+    }
+
+    pub async fn balance(&self, provider: &str) -> Result<Option<Decimal>, ProviderError> {
+        self.provider_for_name(provider)?.balance().await
     }
 
     pub fn provider_for(

@@ -181,6 +181,12 @@ async fn respond(request: DispatchRequest, dispatcher: &ProviderDispatcher) -> D
                 .as_label()
                 .to_owned(),
         ),
+        DispatchRequest::ProviderBalance { provider } => {
+            match dispatcher.balance(&provider).await {
+                Ok(balance) => DispatchResponse::ProviderBalance(balance),
+                Err(error) => DispatchResponse::Error(error.into()),
+            }
+        }
         DispatchRequest::ConfiguredProviders => {
             DispatchResponse::ConfiguredProviders(dispatcher.configured_providers())
         }
