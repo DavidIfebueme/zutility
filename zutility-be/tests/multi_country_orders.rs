@@ -792,6 +792,7 @@ async fn a_senegal_order_persists_the_xof_settlement() {
 
     let session = create_session(&pool).await;
     let app = support::authed_app(pool.clone(), &session);
+    let secrets = support::load_secrets();
     let mut payload = create_payload("mc-sn-biller", "electricity", "123 456 78");
     payload["country_iso2"] = json!("SN");
     payload["settlement"] = json!({"currency": "XOF", "amount": "1000"});
@@ -807,7 +808,13 @@ async fn a_senegal_order_persists_the_xof_settlement() {
     assert_eq!(settlement.amount(), Decimal::from(1000));
     assert_eq!(order.amount_ngn, 1325);
     assert_eq!(order.cost.expect("cost").amount(), Decimal::from(1250));
-    assert_eq!(order.service_ref.as_deref(), Some("12345678"));
+    assert_eq!(
+        order
+            .open_service_ref(Some(&secrets))
+            .expect("open reference")
+            .as_deref(),
+        Some("12345678")
+    );
     assert_eq!(order.product_id, Some(product.id));
 
     clear_test_catalogue(&pool).await;
@@ -870,6 +877,7 @@ async fn two_field_inputs_survive_create_and_dispatch() {
 
     let session = create_session(&pool).await;
     let app = support::authed_app(pool.clone(), &session);
+    let secrets = support::load_secrets();
     let mut payload = create_payload("mc-zm-tv", "television", "DSTV-1234");
     payload["product_id"] = json!(product.id);
     payload["variation_code"] = json!("tier-1");
@@ -883,9 +891,10 @@ async fn two_field_inputs_survive_create_and_dispatch() {
     assert_eq!(status, StatusCode::OK, "{body}");
 
     let order = load_order(&pool, order_id_from(&body).await).await;
-    assert_eq!(order.inputs.len(), 2);
+    let inputs = order.open_inputs(Some(&secrets)).expect("open inputs");
+    assert_eq!(inputs.len(), 2);
     assert_eq!(
-        order.inputs.get("account_number").map(String::as_str),
+        inputs.get("account_number").map(String::as_str),
         Some("99887766")
     );
 
@@ -898,7 +907,7 @@ async fn two_field_inputs_survive_create_and_dispatch() {
         .expect("variation lookup");
 
     let request = runtime::purchase_request_for(
-        None,
+        Some(&secrets),
         &order,
         Some(&stored_product),
         variation.as_ref(),

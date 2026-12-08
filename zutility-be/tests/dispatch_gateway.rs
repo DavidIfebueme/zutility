@@ -163,7 +163,24 @@ async fn gateway_round_trips_validate_purchase_requery_and_variations() {
         .await
         .expect("validate through the gateway");
     assert!(validation.is_valid);
-    assert_eq!(validation.customer_name.as_deref(), Some("Ada Lovelace"));
+    assert_eq!(
+        validation.customer_name, None,
+        "identifier-only products skip the provider call"
+    );
+
+    let meter = client
+        .validate_reference(
+            "electricity",
+            &ValidateRefRequest {
+                service_id: String::from("ikeja-electric"),
+                billers_code: String::from("04123456789"),
+                meter_type: Some(String::from("prepaid")),
+            },
+        )
+        .await
+        .expect("meter validation through the gateway");
+    assert!(meter.is_valid);
+    assert_eq!(meter.customer_name.as_deref(), Some("Ada Lovelace"));
 
     let variations = client
         .service_variations("airtime", "mtn")

@@ -117,6 +117,7 @@ pub struct OrderRow {
     pub variation_code: Option<String>,
     pub provider: Option<String>,
     pub customer_name: Option<String>,
+    pub customer_name_secret: Option<Vec<u8>>,
     pub user_id: Option<Uuid>,
     pub inputs_secret: Option<Vec<u8>>,
     pub secrets_shredded_at: Option<DateTime<Utc>>,
@@ -133,7 +134,7 @@ const ORDER_COLUMNS: &str =
             delivery_token, ip_hash, metadata, variation_code, provider, customer_name, user_id,
             masked_service_ref, masked_customer_name, sealed_blob, sealed_kid, sealed_aad,
             intent_id, held_since, service_ref_secret, service_ref_hmac,
-            delivery_token_secret, masked_customer_name_secret, inputs_secret,
+            delivery_token_secret, masked_customer_name_secret, customer_name_secret, inputs_secret,
             secrets_shredded_at";
 
 impl OrderRow {
@@ -198,6 +199,16 @@ impl OrderRow {
         )
     }
 
+    pub fn open_customer_name(&self, secrets: Option<&Secrets>) -> Result<Option<String>> {
+        open_string(
+            secrets,
+            self.id,
+            SecretField::CustomerName,
+            &self.customer_name_secret,
+            self.customer_name.as_deref(),
+        )
+    }
+
     pub fn open_inputs(&self, secrets: Option<&Secrets>) -> Result<BTreeMap<String, String>> {
         let Some(blob) = &self.inputs_secret else {
             return Ok(self.inputs.clone());
@@ -250,6 +261,20 @@ fn sealed_delivery_token(
             Some(secrets.seal(order_id, SecretField::DeliveryToken, token.as_bytes())?),
         )),
         None => Ok((Some(token.to_owned()), None)),
+    }
+}
+
+fn sealed_optional_string(
+    secrets: Option<&Secrets>,
+    order_id: Uuid,
+    field: SecretField,
+    value: Option<&str>,
+) -> Result<(Option<String>, Option<Vec<u8>>)> {
+    match (secrets, value) {
+        (Some(secrets), Some(value)) => {
+            Ok((None, Some(secrets.seal(order_id, field, value.as_bytes())?)))
+        }
+        _ => Ok((value.map(str::to_owned), None)),
     }
 }
 
@@ -1697,9 +1722,12 @@ pub struct GiftRow {
     pub sender_name: Option<String>,
     pub hide_sender_name: bool,
     pub fallback_service_ref: Option<String>,
+    pub fallback_service_ref_secret: Option<Vec<u8>>,
     pub status: String,
     pub claimed_service_ref: Option<String>,
+    pub claimed_service_ref_secret: Option<Vec<u8>>,
     pub claimed_customer_name: Option<String>,
+    pub claimed_customer_name_secret: Option<Vec<u8>>,
     pub claimed_at: Option<DateTime<Utc>>,
     pub claim_expires_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
@@ -1725,6 +1753,36 @@ impl GiftRow {
     pub fn status(&self) -> Option<crate::domain::gift::GiftStatus> {
         crate::domain::gift::GiftStatus::from_db(&self.status)
     }
+
+    pub fn open_fallback_service_ref(&self, secrets: Option<&Secrets>) -> Result<Option<String>> {
+        open_string(
+            secrets,
+            self.id,
+            SecretField::GiftFallbackServiceRef,
+            &self.fallback_service_ref_secret,
+            self.fallback_service_ref.as_deref(),
+        )
+    }
+
+    pub fn open_claimed_service_ref(&self, secrets: Option<&Secrets>) -> Result<Option<String>> {
+        open_string(
+            secrets,
+            self.id,
+            SecretField::GiftClaimedServiceRef,
+            &self.claimed_service_ref_secret,
+            self.claimed_service_ref.as_deref(),
+        )
+    }
+
+    pub fn open_claimed_customer_name(&self, secrets: Option<&Secrets>) -> Result<Option<String>> {
+        open_string(
+            secrets,
+            self.id,
+            SecretField::GiftClaimedCustomerName,
+            &self.claimed_customer_name_secret,
+            self.claimed_customer_name.as_deref(),
+        )
+    }
 }
 
 fn map_gift_row(row: sqlx::postgres::PgRow) -> Result<GiftRow> {
@@ -1741,9 +1799,12 @@ fn map_gift_row(row: sqlx::postgres::PgRow) -> Result<GiftRow> {
         sender_name: row.try_get("sender_name")?,
         hide_sender_name: row.try_get("hide_sender_name")?,
         fallback_service_ref: row.try_get("fallback_service_ref")?,
+        fallback_service_ref_secret: row.try_get("fallback_service_ref_secret")?,
         status: row.try_get("status")?,
         claimed_service_ref: row.try_get("claimed_service_ref")?,
+        claimed_service_ref_secret: row.try_get("claimed_service_ref_secret")?,
         claimed_customer_name: row.try_get("claimed_customer_name")?,
+        claimed_customer_name_secret: row.try_get("claimed_customer_name_secret")?,
         claimed_at: row.try_get("claimed_at")?,
         claim_expires_at: row.try_get("claim_expires_at")?,
         created_at: row.try_get("created_at")?,
@@ -1775,14 +1836,31 @@ pub async fn lock_user_and_sum_open_gifts(
     Ok(total)
 }
 
-pub async fn insert_gift_tx(tx: &mut Transaction<'_, Postgres>, gift: &NewGift) -> Result<Uuid> {
+pub async fn insert_gift_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    secrets: Option<&Secrets>,
+    gift: &NewGift,
+) -> Result<Uuid> {
     let gift_id = Uuid::new_v4();
+    let (fallback_service_ref, fallback_service_ref_secret) =
+        match (secrets, gift.fallback_service_ref.as_deref()) {
+            (Some(secrets), Some(fallback)) => (
+                None,
+                Some(secrets.seal(
+                    gift_id,
+                    SecretField::GiftFallbackServiceRef,
+                    fallback.as_bytes(),
+                )?),
+            ),
+            _ => (gift.fallback_service_ref.clone(), None),
+        };
+
     sqlx::query(
         "INSERT INTO gift_invites (
             id, code_hash, sender_user_id, order_id, utility_type, utility_slug,
             amount_ngn, claim_window_hours, message, sender_name, hide_sender_name,
-            fallback_service_ref, claim_expires_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+            fallback_service_ref, fallback_service_ref_secret, claim_expires_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
     )
     .bind(gift_id)
     .bind(&gift.code_hash)
@@ -1795,7 +1873,8 @@ pub async fn insert_gift_tx(tx: &mut Transaction<'_, Postgres>, gift: &NewGift) 
     .bind(&gift.message)
     .bind(&gift.sender_name)
     .bind(gift.hide_sender_name)
-    .bind(&gift.fallback_service_ref)
+    .bind(fallback_service_ref)
+    .bind(fallback_service_ref_secret)
     .bind(gift.claim_expires_at)
     .execute(tx.as_mut())
     .await?;
@@ -1807,7 +1886,8 @@ pub async fn find_gift_by_code_hash(pool: &PgPool, code_hash: &str) -> Result<Op
     let row = sqlx::query(
         "SELECT id, code_hash, sender_user_id, order_id, utility_type, utility_slug,
                 amount_ngn, claim_window_hours, message, sender_name, hide_sender_name,
-                fallback_service_ref, status, claimed_service_ref, claimed_customer_name,
+                fallback_service_ref, fallback_service_ref_secret, status, claimed_service_ref,
+                claimed_service_ref_secret, claimed_customer_name, claimed_customer_name_secret,
                 claimed_at, claim_expires_at, created_at
          FROM gift_invites WHERE code_hash = $1",
     )
@@ -1822,7 +1902,8 @@ pub async fn find_gift_by_id(pool: &PgPool, gift_id: Uuid) -> Result<Option<Gift
     let row = sqlx::query(
         "SELECT id, code_hash, sender_user_id, order_id, utility_type, utility_slug,
                 amount_ngn, claim_window_hours, message, sender_name, hide_sender_name,
-                fallback_service_ref, status, claimed_service_ref, claimed_customer_name,
+                fallback_service_ref, fallback_service_ref_secret, status, claimed_service_ref,
+                claimed_service_ref_secret, claimed_customer_name, claimed_customer_name_secret,
                 claimed_at, claim_expires_at, created_at
          FROM gift_invites WHERE id = $1",
     )
@@ -1837,7 +1918,8 @@ pub async fn find_gift_by_order_id(pool: &PgPool, order_id: Uuid) -> Result<Opti
     let row = sqlx::query(
         "SELECT id, code_hash, sender_user_id, order_id, utility_type, utility_slug,
                 amount_ngn, claim_window_hours, message, sender_name, hide_sender_name,
-                fallback_service_ref, status, claimed_service_ref, claimed_customer_name,
+                fallback_service_ref, fallback_service_ref_secret, status, claimed_service_ref,
+                claimed_service_ref_secret, claimed_customer_name, claimed_customer_name_secret,
                 claimed_at, claim_expires_at, created_at
          FROM gift_invites WHERE order_id = $1",
     )
@@ -1852,7 +1934,8 @@ pub async fn list_gifts_by_sender(pool: &PgPool, user_id: Uuid) -> Result<Vec<Gi
     let rows = sqlx::query(
         "SELECT id, code_hash, sender_user_id, order_id, utility_type, utility_slug,
                 amount_ngn, claim_window_hours, message, sender_name, hide_sender_name,
-                fallback_service_ref, status, claimed_service_ref, claimed_customer_name,
+                fallback_service_ref, fallback_service_ref_secret, status, claimed_service_ref,
+                claimed_service_ref_secret, claimed_customer_name, claimed_customer_name_secret,
                 claimed_at, claim_expires_at, created_at
          FROM gift_invites WHERE sender_user_id = $1 ORDER BY created_at DESC",
     )
@@ -1865,18 +1948,49 @@ pub async fn list_gifts_by_sender(pool: &PgPool, user_id: Uuid) -> Result<Vec<Gi
 
 pub async fn claim_gift_tx(
     tx: &mut Transaction<'_, Postgres>,
+    secrets: Option<&Secrets>,
     gift_id: Uuid,
     service_ref: &str,
     customer_name: Option<&str>,
 ) -> Result<bool> {
+    let (claimed_service_ref, claimed_service_ref_secret) = match secrets {
+        Some(secrets) => (
+            None,
+            Some(secrets.seal(
+                gift_id,
+                SecretField::GiftClaimedServiceRef,
+                service_ref.as_bytes(),
+            )?),
+        ),
+        None => (Some(service_ref.to_owned()), None),
+    };
+    let (claimed_customer_name, claimed_customer_name_secret) = match (secrets, customer_name) {
+        (Some(secrets), Some(name)) => (
+            None,
+            Some(secrets.seal(
+                gift_id,
+                SecretField::GiftClaimedCustomerName,
+                name.as_bytes(),
+            )?),
+        ),
+        _ => (customer_name.map(str::to_owned), None),
+    };
+
     let rows_affected = sqlx::query(
         "UPDATE gift_invites
-         SET status = 'claimed', claimed_service_ref = $2, claimed_customer_name = $3, claimed_at = now()
+         SET status = 'claimed',
+             claimed_service_ref = $2,
+             claimed_service_ref_secret = $3,
+             claimed_customer_name = $4,
+             claimed_customer_name_secret = $5,
+             claimed_at = now()
          WHERE id = $1 AND status = 'open'",
     )
     .bind(gift_id)
-    .bind(service_ref)
-    .bind(customer_name)
+    .bind(claimed_service_ref)
+    .bind(claimed_service_ref_secret)
+    .bind(claimed_customer_name)
+    .bind(claimed_customer_name_secret)
     .execute(tx.as_mut())
     .await?
     .rows_affected();
@@ -1886,32 +2000,78 @@ pub async fn claim_gift_tx(
 
 pub async fn update_order_service_ref_tx(
     tx: &mut Transaction<'_, Postgres>,
+    secrets: Option<&Secrets>,
     order_id: Uuid,
     service_ref: &str,
     customer_name: Option<&str>,
 ) -> Result<()> {
-    sqlx::query("UPDATE orders SET service_ref = $2, customer_name = $3 WHERE id = $1")
-        .bind(order_id)
-        .bind(service_ref)
-        .bind(customer_name)
-        .execute(tx.as_mut())
-        .await?;
+    let (service_ref, service_ref_secret, service_ref_hmac) = match secrets {
+        Some(secrets) => (
+            None,
+            Some(secrets.seal(order_id, SecretField::ServiceRef, service_ref.as_bytes())?),
+            Some(secrets.blind_index(service_ref).to_vec()),
+        ),
+        None => (Some(service_ref.to_owned()), None, None),
+    };
+    let (customer_name, customer_name_secret) =
+        sealed_optional_string(secrets, order_id, SecretField::CustomerName, customer_name)?;
+
+    sqlx::query(
+        "UPDATE orders
+         SET service_ref = $2,
+             service_ref_secret = $3,
+             service_ref_hmac = $4,
+             customer_name = $5,
+             customer_name_secret = $6
+         WHERE id = $1",
+    )
+    .bind(order_id)
+    .bind(service_ref)
+    .bind(service_ref_secret)
+    .bind(service_ref_hmac)
+    .bind(customer_name)
+    .bind(customer_name_secret)
+    .execute(tx.as_mut())
+    .await?;
 
     Ok(())
 }
 
 pub async fn update_order_service_ref(
     pool: &PgPool,
+    secrets: Option<&Secrets>,
     order_id: Uuid,
     service_ref: &str,
     customer_name: Option<&str>,
 ) -> Result<()> {
-    sqlx::query("UPDATE orders SET service_ref = $2, customer_name = $3 WHERE id = $1")
-        .bind(order_id)
-        .bind(service_ref)
-        .bind(customer_name)
-        .execute(pool)
-        .await?;
+    let (service_ref, service_ref_secret, service_ref_hmac) = match secrets {
+        Some(secrets) => (
+            None,
+            Some(secrets.seal(order_id, SecretField::ServiceRef, service_ref.as_bytes())?),
+            Some(secrets.blind_index(service_ref).to_vec()),
+        ),
+        None => (Some(service_ref.to_owned()), None, None),
+    };
+    let (customer_name, customer_name_secret) =
+        sealed_optional_string(secrets, order_id, SecretField::CustomerName, customer_name)?;
+
+    sqlx::query(
+        "UPDATE orders
+         SET service_ref = $2,
+             service_ref_secret = $3,
+             service_ref_hmac = $4,
+             customer_name = $5,
+             customer_name_secret = $6
+         WHERE id = $1",
+    )
+    .bind(order_id)
+    .bind(service_ref)
+    .bind(service_ref_secret)
+    .bind(service_ref_hmac)
+    .bind(customer_name)
+    .bind(customer_name_secret)
+    .execute(pool)
+    .await?;
 
     Ok(())
 }
@@ -2021,7 +2181,8 @@ pub async fn list_expired_open_gifts(pool: &PgPool, now: DateTime<Utc>) -> Resul
     let rows = sqlx::query(
         "SELECT id, code_hash, sender_user_id, order_id, utility_type, utility_slug,
                 amount_ngn, claim_window_hours, message, sender_name, hide_sender_name,
-                fallback_service_ref, status, claimed_service_ref, claimed_customer_name,
+                fallback_service_ref, fallback_service_ref_secret, status, claimed_service_ref,
+                claimed_service_ref_secret, claimed_customer_name, claimed_customer_name_secret,
                 claimed_at, claim_expires_at, created_at
          FROM gift_invites
          WHERE status = 'open' AND claim_expires_at IS NOT NULL AND claim_expires_at <= $1",
@@ -2677,6 +2838,7 @@ fn map_order_row(row: sqlx::postgres::PgRow) -> Result<OrderRow> {
         variation_code: row.try_get("variation_code")?,
         provider: row.try_get("provider")?,
         customer_name: row.try_get("customer_name")?,
+        customer_name_secret: row.try_get("customer_name_secret")?,
         user_id: row.try_get("user_id")?,
         inputs_secret: row.try_get("inputs_secret")?,
         secrets_shredded_at: row.try_get("secrets_shredded_at")?,

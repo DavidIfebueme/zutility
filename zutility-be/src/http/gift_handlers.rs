@@ -18,7 +18,9 @@ use crate::{
         },
         money::{CurrencyCode, Money},
         order::{OrderStatus, OrderStatusTransition},
-        pricing, service_ref,
+        pricing,
+        secrets::SecretField,
+        service_ref,
     },
     http::{
         auth,
@@ -121,6 +123,7 @@ fn build_gift_view(
     gift: &db::GiftRow,
     order: Option<&db::OrderRow>,
     display: &DisplayContext,
+    secrets: Option<&crate::domain::secrets::Secrets>,
 ) -> Result<GiftView, ApiError> {
     let status = gift
         .status()
@@ -144,7 +147,7 @@ fn build_gift_view(
             order.status().ok(),
             u16::try_from(order.confirmations).unwrap_or(0),
             u16::try_from(order.required_confs).unwrap_or(0),
-            order.delivery_token.clone(),
+            order.open_delivery_token(secrets).map_err(internal_err)?,
         ),
         None => (None, 0, 0, None),
     };
@@ -343,13 +346,27 @@ pub async fn create_gift(
     let gift_code_hash =
         auth::hash_order_token(&state.order_token_hmac_secret, &gift_code).map_err(internal_err)?;
 
+    let order_id = Uuid::new_v4();
+    let (fallback_secret, fallback_hmac) =
+        match (state.secrets.as_deref(), fallback_service_ref.as_deref()) {
+            (Some(secrets), Some(fallback)) => (
+                Some(
+                    secrets
+                        .seal(order_id, SecretField::ServiceRef, fallback.as_bytes())
+                        .map_err(internal_err)?,
+                ),
+                Some(secrets.blind_index(fallback).to_vec()),
+            ),
+            _ => (None, None),
+        };
+
     let input = CreateOrderInput {
         access_token_hash,
         utility_type: utility_type.clone(),
         utility_slug: utility_slug.clone(),
         service_ref: fallback_service_ref.clone().unwrap_or_default(),
-        service_ref_secret: None,
-        service_ref_hmac: None,
+        service_ref_secret: fallback_secret,
+        service_ref_hmac: fallback_hmac,
         amount_ngn: payload.amount_ngn,
         country_iso2: product.country_iso2.clone(),
         product_id: Some(product.id),
@@ -386,7 +403,6 @@ pub async fn create_gift(
         ));
     }
 
-    let order_id = Uuid::new_v4();
     let (order_id, deposit_address) =
         db::insert_order_with_claimed_address(&mut tx, order_id, &input, network)
             .await
@@ -397,6 +413,7 @@ pub async fn create_gift(
 
     let gift_id = db::insert_gift_tx(
         &mut tx,
+        state.secrets.as_deref(),
         &NewGift {
             code_hash: gift_code_hash,
             sender_user_id: auth_user.user_id,
@@ -473,6 +490,11 @@ pub async fn list_gifts(
             .and_then(|order_id| statuses.get(&order_id))
             .and_then(|value| OrderStatus::from_db(value));
 
+        let claimed_service_ref = gift
+            .open_claimed_service_ref(state.secrets.as_deref())
+            .map_err(internal_err)?
+            .map(|value| crate::domain::privacy::mask_reference(&value));
+
         summaries.push(GiftSummary {
             gift_id: gift.id,
             order_id: gift.order_id,
@@ -481,7 +503,7 @@ pub async fn list_gifts(
             amount_ngn: gift.amount_ngn,
             status,
             order_status,
-            claimed_service_ref: gift.claimed_service_ref,
+            claimed_service_ref,
             claim_window_hours: i64::from(gift.claim_window_hours),
             claim_expires_at: gift.claim_expires_at,
             created_at: gift.created_at,
@@ -515,7 +537,12 @@ pub async fn get_gift(
     };
     let display = DisplayContext::load(&state, None, query.currency.as_deref()).await;
 
-    Ok(Json(build_gift_view(&gift, order.as_ref(), &display)?))
+    Ok(Json(build_gift_view(
+        &gift,
+        order.as_ref(),
+        &display,
+        state.secrets.as_deref(),
+    )?))
 }
 
 #[utoipa::path(
@@ -591,9 +618,15 @@ pub async fn claim_gift(
 
     let mut tx = db::begin_tx(&state.pool).await.map_err(internal_err)?;
 
-    if !db::claim_gift_tx(&mut tx, gift.id, &service_ref, customer_name.as_deref())
-        .await
-        .map_err(internal_err)?
+    if !db::claim_gift_tx(
+        &mut tx,
+        state.secrets.as_deref(),
+        gift.id,
+        &service_ref,
+        customer_name.as_deref(),
+    )
+    .await
+    .map_err(internal_err)?
     {
         return Err(ApiError::conflict("this gift has already been claimed"));
     }
@@ -616,9 +649,15 @@ pub async fn claim_gift(
         return Err(ApiError::conflict("this gift can no longer be claimed"));
     }
 
-    db::update_order_service_ref_tx(&mut tx, order_id, &service_ref, customer_name.as_deref())
-        .await
-        .map_err(internal_err)?;
+    db::update_order_service_ref_tx(
+        &mut tx,
+        state.secrets.as_deref(),
+        order_id,
+        &service_ref,
+        customer_name.as_deref(),
+    )
+    .await
+    .map_err(internal_err)?;
 
     if locked_status == OrderStatus::AwaitingClaim {
         let transition = OrderStatusTransition::new(locked_status, OrderStatus::PaymentConfirmed)
@@ -668,6 +707,7 @@ pub async fn claim_gift(
         &refreshed_gift,
         refreshed_order.as_ref(),
         &display,
+        state.secrets.as_deref(),
     )?))
 }
 
