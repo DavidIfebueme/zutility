@@ -310,6 +310,13 @@ pub async fn create_gift(
         .await?;
     }
 
+    crate::http::float_guard::ensure_provider_float(
+        &state,
+        &product.provider,
+        Decimal::from(payload.amount_ngn),
+    )
+    .await?;
+
     let rate = state.rate_cache.read().await.clone();
     if rate.zec_ngn <= Decimal::ZERO {
         return Err(ApiError::internal(
