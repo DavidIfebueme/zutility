@@ -1008,6 +1008,10 @@ pub async fn apply_order_status_transition(
 
     create_remedy_tx(tx, transition.order_id, transition.transition.to.as_db()).await?;
 
+    if transition.transition.to == OrderStatus::Completed {
+        resolve_attempt_tx(tx, transition.order_id, "accepted", None).await?;
+    }
+
     Ok(())
 }
 
@@ -1062,6 +1066,11 @@ pub async fn update_order_status_cas(
     .await?;
 
     create_remedy_tx(&mut tx, order_id, to_status).await?;
+
+    if to_status == "failed" {
+        resolve_attempt_tx(&mut tx, order_id, "unknown", None).await?;
+    }
+
     tx.commit().await?;
 
     Ok(true)
@@ -1086,6 +1095,30 @@ async fn create_remedy_tx(
     .bind(order_id)
     .bind(reason.as_db())
     .bind(RemedyStatus::ManualReview.as_db())
+    .execute(tx.as_mut())
+    .await?;
+
+    Ok(())
+}
+
+async fn resolve_attempt_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    order_id: Uuid,
+    status: &str,
+    provider_reference: Option<&str>,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE dispatch_attempts
+         SET status = $2,
+             resolved_at = now(),
+             provider_reference = COALESCE($3, provider_reference)
+         WHERE order_id = $1
+           AND request_id = (SELECT vtpass_request_id FROM orders WHERE id = $1)
+           AND status = 'in_flight'",
+    )
+    .bind(order_id)
+    .bind(status)
+    .bind(provider_reference)
     .execute(tx.as_mut())
     .await?;
 
@@ -1218,6 +1251,8 @@ pub async fn complete_order(
     .rows_affected();
 
     if rows_affected > 0 {
+        resolve_attempt_tx(&mut tx, order_id, "accepted", provider_reference).await?;
+
         sqlx::query(
             "INSERT INTO audit_log (order_id, event, old_status, new_status, detail)
              VALUES ($1, 'order_completed', $2, 'completed', $3)",
@@ -1277,6 +1312,7 @@ pub async fn fail_order(pool: &PgPool, order_id: Uuid) -> Result<bool> {
         .execute(tx.as_mut())
         .await?;
 
+        resolve_attempt_tx(&mut tx, order_id, "unknown", None).await?;
         create_remedy_tx(&mut tx, order_id, "failed").await?;
     }
 
@@ -1529,7 +1565,7 @@ pub async fn complete_flagged_school_fee_order(
          SET status = 'completed',
              delivery_token = COALESCE($2, delivery_token),
              delivery_token_secret = COALESCE($3, delivery_token_secret),
-             vtpass_request_id = COALESCE($4, vtpass_request_id),
+             provider_transaction_id = COALESCE($4, provider_transaction_id),
              completed_at = now()
          WHERE id = $1 AND status = $5",
     )
@@ -1543,6 +1579,8 @@ pub async fn complete_flagged_school_fee_order(
     .rows_affected();
 
     if rows_affected > 0 {
+        resolve_attempt_tx(&mut tx, order_id, "accepted", provider_request_id).await?;
+
         sqlx::query(
             "INSERT INTO audit_log (order_id, event, old_status, new_status, detail)
              VALUES ($1, 'order_completed', $2, 'completed', $3)",
@@ -1761,6 +1799,16 @@ pub async fn record_webhook_and_transition(
     .await?;
 
     create_remedy_tx(tx, order_id, &transition.to_status).await?;
+
+    if matches!(transition.to_status.as_str(), "completed" | "reversed") {
+        resolve_attempt_tx(
+            tx,
+            order_id,
+            "accepted",
+            transition.provider_reference.as_deref(),
+        )
+        .await?;
+    }
 
     Ok(WebhookTransitionOutcome::Applied)
 }
