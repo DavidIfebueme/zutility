@@ -38,6 +38,53 @@ pub fn scrub_identifier(text: &str) -> String {
     scrubbed
 }
 
+pub fn scrub_failure_text(text: &str) -> String {
+    redact_formatted_digits(&scrub_identifier(text))
+}
+
+fn redact_formatted_digits(text: &str) -> String {
+    let characters: Vec<char> = text.chars().collect();
+    let mut output = String::with_capacity(text.len());
+    let mut index = 0;
+
+    while index < characters.len() {
+        if !characters[index].is_ascii_digit() {
+            output.push(characters[index]);
+            index += 1;
+            continue;
+        }
+
+        let start = index;
+        let mut digits = 0;
+        let mut last_digit = start;
+
+        while index < characters.len() {
+            let character = characters[index];
+            if character.is_ascii_digit() {
+                digits += 1;
+                last_digit = index;
+                index += 1;
+                continue;
+            }
+            let joins_digits = matches!(character, ' ' | '-' | '+' | '(' | ')')
+                && characters.get(index + 1).is_some_and(char::is_ascii_digit);
+            if joins_digits {
+                index += 1;
+                continue;
+            }
+            break;
+        }
+
+        if digits >= 7 {
+            output.push_str("[redacted]");
+        } else {
+            output.extend(&characters[start..=last_digit]);
+        }
+    }
+
+    output
+}
+
 fn scrub_token(token: &str) -> String {
     let digits = token.chars().filter(char::is_ascii_digit).count();
     let long_digits = token.len() >= 6 && digits == token.len();
@@ -120,5 +167,30 @@ mod tests {
         );
         assert_eq!(scrub_identifier("ref ABC123456789"), "ref [redacted]");
         assert_eq!(scrub_identifier("provider timeout"), "provider timeout");
+    }
+
+    #[test]
+    fn scrubs_formatted_numbers_that_survive_token_splitting() {
+        assert_eq!(
+            scrub_failure_text("number 0801 234 5678 rejected"),
+            "number [redacted] rejected"
+        );
+        assert_eq!(scrub_failure_text("+234 801 234 5678"), "+[redacted]");
+        assert_eq!(
+            scrub_failure_text("meter (041 234 5678) failed"),
+            "meter ([redacted]) failed"
+        );
+    }
+
+    #[test]
+    fn keeps_short_numbers_and_plain_prose() {
+        assert_eq!(
+            scrub_failure_text("minimum is 500 naira"),
+            "minimum is 500 naira"
+        );
+        assert_eq!(
+            scrub_failure_text("insufficient funds"),
+            "insufficient funds"
+        );
     }
 }

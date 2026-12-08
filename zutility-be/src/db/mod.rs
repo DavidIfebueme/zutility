@@ -1,5 +1,6 @@
 use crate::domain::money::{CurrencyCode, Money};
 use crate::domain::order::{OrderStatus, OrderStatusTransition};
+use crate::domain::remedy::{RemedyReason, RemedyStatus};
 use crate::domain::secrets::{SecretField, Secrets};
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Utc};
@@ -92,6 +93,7 @@ pub struct OrderRow {
     pub provider_status: Option<String>,
     pub failure_code: Option<String>,
     pub failure_message: Option<String>,
+    pub failure_detail: Option<String>,
     pub settlement: Option<Money>,
     pub cost: Option<Money>,
     pub inputs: BTreeMap<String, String>,
@@ -126,7 +128,7 @@ pub struct OrderRow {
 const ORDER_COLUMNS: &str =
     "id, status, access_token_hash, utility_type, utility_slug, service_ref,
             amount_ngn, country_iso2, product_id, provider_external_id, provider_transaction_id,
-            provider_status, failure_code, failure_message, settlement_currency,
+            provider_status, failure_code, failure_message, failure_detail, settlement_currency,
             settlement_amount, cost_currency, cost_amount, inputs, fulfilment_kind, flag_reason,
             deposit_address, address_type, zec_amount, zec_rate_id,
             txid, confirmations, required_confs, total_received, created_at,
@@ -1004,6 +1006,8 @@ pub async fn apply_order_status_transition(
     .execute(tx.as_mut())
     .await?;
 
+    create_remedy_tx(tx, transition.order_id, transition.transition.to.as_db()).await?;
+
     Ok(())
 }
 
@@ -1024,6 +1028,8 @@ pub async fn update_order_status_cas(
     event: &str,
     detail: Value,
 ) -> Result<bool> {
+    let mut tx = begin_tx(pool).await?;
+
     let rows_affected = sqlx::query(
         "UPDATE orders
          SET status = $1,
@@ -1034,11 +1040,12 @@ pub async fn update_order_status_cas(
     .bind(order_id)
     .bind(from_status)
     .bind(event)
-    .execute(pool)
+    .execute(tx.as_mut())
     .await?
     .rows_affected();
 
     if rows_affected == 0 {
+        tx.commit().await?;
         return Ok(false);
     }
 
@@ -1051,10 +1058,38 @@ pub async fn update_order_status_cas(
     .bind(from_status)
     .bind(to_status)
     .bind(detail)
-    .execute(pool)
+    .execute(tx.as_mut())
     .await?;
 
+    create_remedy_tx(&mut tx, order_id, to_status).await?;
+    tx.commit().await?;
+
     Ok(true)
+}
+
+async fn create_remedy_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    order_id: Uuid,
+    status: &str,
+) -> Result<()> {
+    let reason = match OrderStatus::from_db(status) {
+        Some(OrderStatus::Failed) => RemedyReason::ProviderUnknown,
+        Some(OrderStatus::FlaggedForReview) => RemedyReason::OrderFlagged,
+        _ => return Ok(()),
+    };
+
+    sqlx::query(
+        "INSERT INTO order_remedies (order_id, reason_code, status)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (order_id) DO NOTHING",
+    )
+    .bind(order_id)
+    .bind(reason.as_db())
+    .bind(RemedyStatus::ManualReview.as_db())
+    .execute(tx.as_mut())
+    .await?;
+
+    Ok(())
 }
 
 pub async fn record_payment(
@@ -1142,7 +1177,7 @@ pub async fn complete_order(
     secrets: Option<&Secrets>,
     order_id: Uuid,
     delivery_token: Option<&str>,
-    vtpass_request_id: Option<&str>,
+    provider_reference: Option<&str>,
 ) -> Result<bool> {
     let mut tx = begin_tx(pool).await?;
 
@@ -1170,13 +1205,13 @@ pub async fn complete_order(
              completed_at = now(),
              delivery_token = COALESCE($2, delivery_token),
              delivery_token_secret = COALESCE($3, delivery_token_secret),
-             vtpass_request_id = COALESCE($4, vtpass_request_id)
+             provider_transaction_id = COALESCE($4, provider_transaction_id)
          WHERE id = $1 AND status = $5",
     )
     .bind(order_id)
     .bind(token_column)
     .bind(token_secret)
-    .bind(vtpass_request_id)
+    .bind(provider_reference)
     .bind(&from_status)
     .execute(tx.as_mut())
     .await?
@@ -1190,7 +1225,7 @@ pub async fn complete_order(
         .bind(order_id)
         .bind(&from_status)
         .bind(serde_json::json!({
-            "reference": reference.or_else(|| vtpass_request_id.map(str::to_owned)),
+            "reference": reference.or_else(|| provider_reference.map(str::to_owned)),
             "has_delivery_token": delivery_token.is_some(),
         }))
         .execute(tx.as_mut())
@@ -1241,6 +1276,8 @@ pub async fn fail_order(pool: &PgPool, order_id: Uuid) -> Result<bool> {
         .bind(serde_json::json!({ "reference": reference }))
         .execute(tx.as_mut())
         .await?;
+
+        create_remedy_tx(&mut tx, order_id, "failed").await?;
     }
 
     tx.commit().await?;
@@ -1254,7 +1291,7 @@ pub async fn store_provider_reference(
 ) -> Result<()> {
     sqlx::query(
         "UPDATE orders
-         SET vtpass_request_id = $2, provider_transaction_id = $2
+         SET provider_transaction_id = COALESCE($2, provider_transaction_id)
          WHERE id = $1",
     )
     .bind(order_id)
@@ -1353,15 +1390,19 @@ pub async fn record_failure(
     order_id: Uuid,
     failure_code: &str,
     failure_message: &str,
+    failure_detail: Option<&str>,
 ) -> Result<()> {
+    let detail = failure_detail.map(crate::domain::privacy::scrub_failure_text);
+
     sqlx::query(
         "UPDATE orders
-         SET failure_code = $2, failure_message = $3
+         SET failure_code = $2, failure_message = $3, failure_detail = $4
          WHERE id = $1",
     )
     .bind(order_id)
     .bind(failure_code)
     .bind(failure_message)
+    .bind(detail)
     .execute(pool)
     .await?;
 
@@ -1373,6 +1414,7 @@ pub async fn set_order_dispatching(
     order_id: Uuid,
     provider: &str,
     vtpass_request_id: Option<&str>,
+    attempt_no: i32,
 ) -> Result<bool> {
     let mut tx = begin_tx(pool).await?;
 
@@ -1403,6 +1445,19 @@ pub async fn set_order_dispatching(
         }))
         .execute(tx.as_mut())
         .await?;
+
+        if let Some(request_id) = vtpass_request_id {
+            sqlx::query(
+                "INSERT INTO dispatch_attempts (
+                    order_id, attempt_no, request_id, status, call_deadline
+                 ) VALUES ($1, $2, $3, 'in_flight', now() + interval '10 minutes')",
+            )
+            .bind(order_id)
+            .bind(attempt_no)
+            .bind(request_id)
+            .execute(tx.as_mut())
+            .await?;
+        }
     }
 
     tx.commit().await?;
@@ -1671,7 +1726,7 @@ pub async fn record_webhook_and_transition(
          SET status = $3,
              delivery_token = COALESCE($4, delivery_token),
              delivery_token_secret = COALESCE($6, delivery_token_secret),
-             vtpass_request_id = COALESCE($5, vtpass_request_id)
+             provider_transaction_id = COALESCE($5, provider_transaction_id)
          WHERE id = $1 AND status = $2",
     )
     .bind(order_id)
@@ -1704,6 +1759,8 @@ pub async fn record_webhook_and_transition(
     .bind(&transition.detail)
     .execute(tx.as_mut())
     .await?;
+
+    create_remedy_tx(tx, order_id, &transition.to_status).await?;
 
     Ok(WebhookTransitionOutcome::Applied)
 }
@@ -2813,6 +2870,7 @@ fn map_order_row(row: sqlx::postgres::PgRow) -> Result<OrderRow> {
         provider_status: row.try_get("provider_status")?,
         failure_code: row.try_get("failure_code")?,
         failure_message: row.try_get("failure_message")?,
+        failure_detail: row.try_get("failure_detail")?,
         settlement: decode_money(settlement_currency.as_deref(), settlement_amount),
         cost: decode_money(cost_currency.as_deref(), cost_amount),
         inputs: decode_inputs(&inputs),

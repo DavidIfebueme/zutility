@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use axum::http::HeaderMap;
-use chrono::{Datelike, Timelike, Utc};
+use chrono::Utc;
 use reqwest::{Client, StatusCode};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
@@ -11,7 +11,6 @@ use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
-use uuid::Uuid;
 
 use crate::{
     config::AppConfig,
@@ -167,20 +166,6 @@ impl InlomaxClient {
             webhook_secret,
             Duration::from_secs(1),
         )
-    }
-
-    pub fn request_id_for_order(&self, order_id: Uuid) -> String {
-        let prefix = format!(
-            "inl-{:04}{:02}{:02}{:02}{:02}{:02}",
-            Utc::now().year(),
-            Utc::now().month(),
-            Utc::now().day(),
-            Utc::now().hour(),
-            Utc::now().minute(),
-            Utc::now().second()
-        );
-        let compact = order_id.as_simple().to_string();
-        format!("{prefix}-{}", &compact[..12])
     }
 
     async fn post_json(&self, path: &str, payload: Value) -> Result<Value, ProviderError> {
@@ -576,7 +561,7 @@ impl UtilityProvider for InlomaxClient {
             ProviderError::permanent(format!("inlomax amount is not whole naira: {error}"))
         })?;
 
-        let request_id = self.request_id_for_order(request.order_id);
+        let request_id = request.request_id.clone();
 
         let payload = match context.utility_type.as_str() {
             "airtime" => {
@@ -700,12 +685,24 @@ impl UtilityProvider for InlomaxClient {
             .post_json("transaction", json!({"reference": request_id}))
             .await?;
 
+        let top_status = response
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let message = response
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let data = response.get("data").cloned().unwrap_or(json!({}));
         let status_str = data
             .get("status")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let status = Self::map_status(Some(status_str));
+        let status = if is_not_found_reference(top_status, message) {
+            crate::integrations::utility_provider::ProviderTxnStatus::NotFound
+        } else {
+            Self::map_status(Some(status_str))
+        };
         let token = data
             .get("token")
             .and_then(Value::as_str)
@@ -782,6 +779,11 @@ impl UtilityProvider for InlomaxClient {
     }
 }
 
+fn is_not_found_reference(status: &str, message: &str) -> bool {
+    status.eq_ignore_ascii_case("error")
+        && message.to_ascii_lowercase().contains("invalid reference")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -829,6 +831,14 @@ mod tests {
         assert_eq!(slug_to_inlomax_network("jamb"), Some("JAMB"));
         assert_eq!(slug_to_inlomax_network("mtn"), None);
         assert_eq!(slug_to_inlomax_network("unknown"), None);
+    }
+
+    #[test]
+    fn invalid_reference_is_reported_as_not_found() {
+        assert!(is_not_found_reference("error", "Invalid reference"));
+        assert!(is_not_found_reference("ERROR", "invalid reference"));
+        assert!(!is_not_found_reference("error", "Insufficient funds"));
+        assert!(!is_not_found_reference("success", "Invalid reference"));
     }
 
     #[test]

@@ -101,7 +101,7 @@ impl From<ProviderError> for ProviderErrorPayload {
     fn from(error: ProviderError) -> Self {
         Self {
             kind: error.kind,
-            message: error.message,
+            message: crate::domain::privacy::scrub_failure_text(&error.message),
         }
     }
 }

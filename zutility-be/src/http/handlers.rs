@@ -1980,11 +1980,11 @@ pub async fn webhook_inlomax(
         return Ok(StatusCode::SERVICE_UNAVAILABLE);
     };
 
-    if !verifier.verify_webhook("airtime", &headers, &body) {
+    if !verifier.verify_webhook("inlomax", &headers, &body) {
         return Err(ApiError::forbidden("invalid webhook signature"));
     }
 
-    let event = match verifier.parse_webhook_event("airtime", &body) {
+    let event = match verifier.parse_webhook_event("inlomax", &body) {
         Ok(event) => event,
         Err(error) if matches!(error.kind, ProviderErrorKind::Outage) => {
             return Ok(StatusCode::SERVICE_UNAVAILABLE);
@@ -2057,7 +2057,7 @@ pub async fn webhook_inlomax(
                 tracing::warn!(order_id = %order_id, error = %error, "failure failed");
             }
         },
-        ProviderTxnStatus::Pending => {}
+        ProviderTxnStatus::Pending | ProviderTxnStatus::NotFound => {}
         ProviderTxnStatus::Reversed => {
             tracing::warn!(
                 order_id = %order_id,
@@ -2082,7 +2082,7 @@ pub async fn webhook_vtpass(
         return Err(ApiError::forbidden("invalid webhook signature"));
     }
 
-    let event = match verifier.parse_webhook_event("airtime", &body) {
+    let event = match verifier.parse_webhook_event("vtpass", &body) {
         Ok(event) => event,
         Err(error) if matches!(error.kind, ProviderErrorKind::Outage) => {
             return Err(ApiError::internal("provider unavailable"));
@@ -2148,7 +2148,7 @@ pub async fn webhook_vtpass(
                 tracing::warn!(order_id = %order_id, error = %error, "failure failed");
             }
         },
-        ProviderTxnStatus::Pending => {}
+        ProviderTxnStatus::Pending | ProviderTxnStatus::NotFound => {}
         ProviderTxnStatus::Reversed => {
             tracing::warn!(
                 order_id = %order_id,
@@ -2266,7 +2266,9 @@ pub async fn webhook_dtone(
             None,
             detail,
         ),
-        ProviderTxnStatus::Reversed | ProviderTxnStatus::Pending => None,
+        ProviderTxnStatus::Reversed | ProviderTxnStatus::Pending | ProviderTxnStatus::NotFound => {
+            None
+        }
     };
 
     let event_key = format!("{}:{}", transaction.provider_transaction_id, class_id);
@@ -2310,9 +2312,15 @@ pub async fn webhook_dtone(
             .pointer("/status/message")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("the provider declined the transaction");
-        db::record_failure(&state.pool, order.id, &class_id.to_string(), message)
-            .await
-            .map_err(internal_err)?;
+        db::record_failure(
+            &state.pool,
+            order.id,
+            &class_id.to_string(),
+            crate::domain::order::USER_FAILURE_MESSAGE,
+            Some(message),
+        )
+        .await
+        .map_err(internal_err)?;
     }
 
     if reversed && let Some(user_id) = order.user_id {
@@ -2345,7 +2353,7 @@ pub async fn webhook_dtone(
                 reason: String::from("provider_failed_webhook"),
             }),
             ProviderTxnStatus::Reversed => Some(WsOrderEvent::Reversed),
-            ProviderTxnStatus::Pending => None,
+            ProviderTxnStatus::Pending | ProviderTxnStatus::NotFound => None,
         };
 
         if let Some(event) = event {
@@ -2819,6 +2827,7 @@ mod tests {
             provider_status: None,
             failure_code: None,
             failure_message: None,
+            failure_detail: None,
             settlement: None,
             cost: None,
             inputs: std::collections::BTreeMap::new(),
