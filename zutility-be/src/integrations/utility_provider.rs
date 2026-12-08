@@ -143,6 +143,7 @@ pub enum ProviderTxnStatus {
     Delivered,
     Failed,
     Reversed,
+    NotFound,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

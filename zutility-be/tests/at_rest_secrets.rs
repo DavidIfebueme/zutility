@@ -381,7 +381,8 @@ async fn school_fee_create_dispatch_and_webhook_work_end_to_end() {
             &pool,
             order_id,
             &product.provider,
-            Some(&order_id.to_string())
+            Some(&order_id.to_string()),
+            1,
         )
         .await
         .expect("set dispatching")
@@ -891,4 +892,228 @@ async fn the_backfill_encrypts_every_product_and_gift_rows() {
         .await
         .expect("clear gift");
     delete_order(&pool, order_id).await;
+}
+
+async fn insert_remedy_order(
+    pool: &PgPool,
+    status: &str,
+    request_id: Option<&str>,
+) -> (Uuid, String) {
+    let order_id = Uuid::new_v4();
+    let address = format!("zu-remedy-{}", Uuid::new_v4().simple());
+    let rate_id = insert_rate_snapshot(pool).await;
+
+    sqlx::query(
+        "INSERT INTO deposit_addresses (address, address_type, network, used)
+         VALUES ($1, 'shielded', 'testnet', true)",
+    )
+    .bind(&address)
+    .execute(pool)
+    .await
+    .expect("remedy deposit address");
+
+    sqlx::query(
+        "INSERT INTO orders (
+            id, status, access_token_hash, utility_type, utility_slug, service_ref,
+            amount_ngn, country_iso2, deposit_address, address_type, zec_amount,
+            zec_rate_id, required_confs, expires_at, metadata, vtpass_request_id
+         ) VALUES (
+            $1, $2, 'remedy-hash', 'airtime', 'mtn', '08012345678',
+            200, 'NG', $3, 'shielded', 1, $4, 2,
+            now() + interval '20 minutes', '{}', $5
+         )",
+    )
+    .bind(order_id)
+    .bind(status)
+    .bind(&address)
+    .bind(rate_id)
+    .bind(request_id)
+    .execute(pool)
+    .await
+    .expect("remedy order");
+
+    (order_id, address)
+}
+
+async fn delete_remedy_order(pool: &PgPool, order_id: Uuid, address: &str) {
+    sqlx::query("DELETE FROM dispatch_attempts WHERE order_id = $1")
+        .bind(order_id)
+        .execute(pool)
+        .await
+        .expect("clear attempts");
+    sqlx::query("DELETE FROM order_remedies WHERE order_id = $1")
+        .bind(order_id)
+        .execute(pool)
+        .await
+        .expect("clear remedy");
+    sqlx::query("DELETE FROM audit_log WHERE order_id = $1")
+        .bind(order_id)
+        .execute(pool)
+        .await
+        .expect("clear audit");
+    sqlx::query("DELETE FROM orders WHERE id = $1")
+        .bind(order_id)
+        .execute(pool)
+        .await
+        .expect("clear order");
+    sqlx::query("DELETE FROM deposit_addresses WHERE address = $1")
+        .bind(address)
+        .execute(pool)
+        .await
+        .expect("clear address");
+}
+
+#[tokio::test]
+async fn a_failed_order_creates_one_manual_remedy() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let (order_id, address) =
+        insert_remedy_order(&pool, "utility_dispatching", Some("req-1")).await;
+
+    assert!(db::fail_order(&pool, order_id).await.expect("fail"));
+    assert!(!db::fail_order(&pool, order_id).await.expect("fail again"));
+
+    let (status, reason): (String, String) =
+        sqlx::query_as("SELECT status, reason_code FROM order_remedies WHERE order_id = $1")
+            .bind(order_id)
+            .fetch_one(&pool)
+            .await
+            .expect("remedy row");
+    assert_eq!(status, "manual_review");
+    assert_eq!(reason, "provider_unknown");
+
+    delete_remedy_order(&pool, order_id, &address).await;
+}
+
+#[tokio::test]
+async fn flagging_an_order_creates_one_manual_remedy() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let (order_id, address) = insert_remedy_order(&pool, "payment_detected", None).await;
+
+    assert!(
+        db::update_order_status_cas(
+            &pool,
+            order_id,
+            "payment_detected",
+            "flagged_for_review",
+            "underpaid_flagged",
+            json!({}),
+        )
+        .await
+        .expect("flag")
+    );
+    assert!(
+        !db::update_order_status_cas(
+            &pool,
+            order_id,
+            "payment_detected",
+            "flagged_for_review",
+            "underpaid_flagged",
+            json!({}),
+        )
+        .await
+        .expect("flag again")
+    );
+
+    let (count, reason): (i64, String) =
+        sqlx::query_as("SELECT count(*), max(reason_code) FROM order_remedies WHERE order_id = $1")
+            .bind(order_id)
+            .fetch_one(&pool)
+            .await
+            .expect("remedy row");
+    assert_eq!(count, 1);
+    assert_eq!(reason, "order_flagged");
+
+    delete_remedy_order(&pool, order_id, &address).await;
+}
+
+#[tokio::test]
+async fn provider_reference_never_overwrites_the_request_id() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let (order_id, address) =
+        insert_remedy_order(&pool, "utility_dispatching", Some("req-1")).await;
+
+    db::store_provider_reference(&pool, order_id, "INL|REFERENCE")
+        .await
+        .expect("store reference");
+    let order = load_order(&pool, order_id).await;
+    assert_eq!(order.vtpass_request_id.as_deref(), Some("req-1"));
+    assert_eq!(
+        order.provider_transaction_id.as_deref(),
+        Some("INL|REFERENCE")
+    );
+
+    db::complete_order(&pool, None, order_id, None, Some("INL|WEBHOOK"))
+        .await
+        .expect("complete");
+    let order = load_order(&pool, order_id).await;
+    assert_eq!(order.vtpass_request_id.as_deref(), Some("req-1"));
+    assert_eq!(
+        order.provider_transaction_id.as_deref(),
+        Some("INL|WEBHOOK")
+    );
+
+    delete_remedy_order(&pool, order_id, &address).await;
+}
+
+#[tokio::test]
+async fn dispatching_records_the_attempt_before_the_call() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let (order_id, address) = insert_remedy_order(&pool, "payment_confirmed", None).await;
+
+    assert!(
+        db::set_order_dispatching(&pool, order_id, "inlomax", Some("inl-abc-a1-12345678"), 1,)
+            .await
+            .expect("dispatching")
+    );
+
+    let (request_id, status): (String, String) =
+        sqlx::query_as("SELECT request_id, status FROM dispatch_attempts WHERE order_id = $1")
+            .bind(order_id)
+            .fetch_one(&pool)
+            .await
+            .expect("attempt row");
+    assert_eq!(request_id, "inl-abc-a1-12345678");
+    assert_eq!(status, "in_flight");
+
+    delete_remedy_order(&pool, order_id, &address).await;
+}
+
+#[tokio::test]
+async fn failure_detail_is_scrubbed_and_the_user_message_stays_neutral() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let request_id = format!("req-{}", Uuid::new_v4().simple());
+    let (order_id, address) =
+        insert_remedy_order(&pool, "utility_dispatching", Some(&request_id)).await;
+
+    db::record_failure(
+        &pool,
+        order_id,
+        "provider_failed",
+        zutility_be::domain::order::USER_FAILURE_MESSAGE,
+        Some("topup 0801 234 5678 failed ref INL|ABC123DEF"),
+    )
+    .await
+    .expect("record failure");
+
+    let order = load_order(&pool, order_id).await;
+    assert_eq!(
+        order.failure_message.as_deref(),
+        Some(zutility_be::domain::order::USER_FAILURE_MESSAGE)
+    );
+    assert_eq!(
+        order.failure_detail.as_deref(),
+        Some("topup [redacted] failed ref INL|[redacted]")
+    );
+
+    delete_remedy_order(&pool, order_id, &address).await;
 }

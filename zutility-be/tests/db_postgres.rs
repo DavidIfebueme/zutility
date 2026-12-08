@@ -230,7 +230,7 @@ async fn readiness_probe_decodes_select_one() -> Result<(), sqlx::Error> {
 }
 
 #[tokio::test]
-async fn provider_reference_overwrites_the_dispatch_id() -> Result<(), anyhow::Error> {
+async fn provider_reference_keeps_the_dispatch_id_separate() -> Result<(), anyhow::Error> {
     let Some(pool) = test_pool().await else {
         return Ok(());
     };
@@ -291,13 +291,14 @@ async fn provider_reference_overwrites_the_dispatch_id() -> Result<(), anyhow::E
 
     store_provider_reference(&pool, order_id, "INL|PROVIDER").await?;
 
-    let stored = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT vtpass_request_id FROM orders WHERE id = $1",
+    let stored = sqlx::query_as::<_, (Option<String>, Option<String>)>(
+        "SELECT vtpass_request_id, provider_transaction_id FROM orders WHERE id = $1",
     )
     .bind(order_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(stored.as_deref(), Some("INL|PROVIDER"));
+    assert_eq!(stored.0.as_deref(), Some("inl-local"));
+    assert_eq!(stored.1.as_deref(), Some("INL|PROVIDER"));
 
     assert!(complete_order(&pool, None, order_id, Some("token"), Some("INL|PROVIDER")).await?);
     assert!(!complete_order(&pool, None, order_id, Some("token"), Some("INL|PROVIDER")).await?);

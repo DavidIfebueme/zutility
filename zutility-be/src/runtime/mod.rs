@@ -812,11 +812,15 @@ fn minor_units(money: crate::domain::money::Money) -> i64 {
         .unwrap_or(i64::MAX)
 }
 
-fn request_id_for(order: &db::OrderRow, provider_name: &str) -> String {
+fn request_id_for(order: &db::OrderRow, provider_name: &str, attempt_no: i32) -> String {
+    let compact = order.id.as_simple().to_string();
+    let short = &compact[..12];
+    let suffix: u32 = rand::random();
+
     match provider_name {
         DTONE_PROVIDER_NAME | "remita" | "remita_collections" => order.id.to_string(),
-        "inlomax" => format!("inl-{}", order.id.as_simple()),
-        _ => format!("vp-{}", order.id.as_simple()),
+        "inlomax" => format!("inl-{short}-a{attempt_no}-{suffix:08x}"),
+        _ => format!("vp-{short}-a{attempt_no}-{suffix:08x}"),
     }
 }
 
@@ -842,10 +846,10 @@ async fn dispatch_utility(
         },
     };
 
-    let request_id = request_id_for(order, &provider_name);
+    let request_id = request_id_for(order, &provider_name, 1);
 
     let transitioned =
-        db::set_order_dispatching(pool, order.id, &provider_name, Some(&request_id)).await?;
+        db::set_order_dispatching(pool, order.id, &provider_name, Some(&request_id), 1).await?;
     if !transitioned {
         return Ok(());
     }
@@ -990,7 +994,8 @@ async fn dispatch_utility(
                     pool,
                     order.id,
                     "provider_failed",
-                    "the provider reported a failure",
+                    crate::domain::order::USER_FAILURE_MESSAGE,
+                    None,
                 )
                 .await?;
                 fail_order(state, pool, order.id, "provider_failed").await;
@@ -1011,7 +1016,7 @@ async fn dispatch_utility(
                 "utility_dispatching",
                 "flagged_for_review",
                 "provider_rejected",
-                serde_json::json!({ "reason": error.message }),
+                serde_json::json!({ "reason": crate::domain::privacy::scrub_failure_text(&error.message) }),
             )
             .await?;
 
@@ -1264,7 +1269,8 @@ async fn requery_utility_dispatch(
                     pool,
                     order.id,
                     "provider_failed",
-                    "the provider reported a failure on requery",
+                    crate::domain::order::USER_FAILURE_MESSAGE,
+                    None,
                 )
                 .await?;
                 fail_order(state, pool, order.id, "provider_failed").await;
