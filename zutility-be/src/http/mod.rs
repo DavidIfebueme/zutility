@@ -19,6 +19,7 @@ pub mod auth_handlers;
 pub mod catalogue;
 pub mod docs;
 pub mod error;
+pub mod float_guard;
 pub mod gift_handlers;
 pub mod handlers;
 pub mod mw;

@@ -1,8 +1,15 @@
-use std::{path::PathBuf, time::Duration};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
+use rust_decimal::Decimal;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
+    sync::RwLock,
     time::timeout,
 };
 
@@ -18,11 +25,20 @@ use super::protocol::{DispatchRequest, DispatchResponse};
 
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+const BALANCE_FRESH: Duration = Duration::from_secs(300);
+const BALANCE_STALE: Duration = Duration::from_secs(900);
 
 #[derive(Debug, Clone)]
 pub struct DispatchClient {
     socket_path: PathBuf,
     timeout: Duration,
+    balances: Arc<RwLock<HashMap<String, CachedBalance>>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CachedBalance {
+    amount: Option<Decimal>,
+    fetched_at: Instant,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -55,6 +71,7 @@ impl DispatchClient {
         Self {
             socket_path: socket_path.into(),
             timeout: DEFAULT_TIMEOUT,
+            balances: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -69,6 +86,50 @@ impl DispatchClient {
             _ => None,
         })
         .await
+    }
+
+    pub async fn provider_balance(&self, provider: &str) -> Option<Decimal> {
+        {
+            let cache = self.balances.read().await;
+            if let Some(entry) = cache.get(provider)
+                && entry.fetched_at.elapsed() < BALANCE_FRESH
+            {
+                return entry.amount;
+            }
+        }
+
+        let fetched = self
+            .request(
+                DispatchRequest::ProviderBalance {
+                    provider: provider.to_owned(),
+                },
+                |response| match response {
+                    DispatchResponse::ProviderBalance(amount) => Some(amount),
+                    _ => None,
+                },
+            )
+            .await;
+
+        let mut cache = self.balances.write().await;
+        match fetched {
+            Ok(amount) => {
+                cache.insert(
+                    provider.to_owned(),
+                    CachedBalance {
+                        amount,
+                        fetched_at: Instant::now(),
+                    },
+                );
+                amount
+            }
+            Err(error) => {
+                tracing::warn!(provider, error = %error, "provider balance lookup failed");
+                cache
+                    .get(provider)
+                    .filter(|entry| entry.fetched_at.elapsed() < BALANCE_STALE)
+                    .and_then(|entry| entry.amount)
+            }
+        }
     }
 
     pub async fn validate_reference(

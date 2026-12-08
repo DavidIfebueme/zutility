@@ -326,6 +326,13 @@ pub async fn create_order(
 
     let priced = pricing::price(&terms, settlement).map_err(pricing_error)?;
 
+    crate::http::float_guard::ensure_provider_float(
+        &state,
+        &resolved.product.provider,
+        priced.cost_amount,
+    )
+    .await?;
+
     state.observability.metrics().increment_order_creations();
     let order_access_token = generate_token(48);
     let access_token_hash =
@@ -743,6 +750,9 @@ async fn create_sealed_order(
             "this product cannot use sealed dispatch",
         ));
     }
+
+    crate::http::float_guard::ensure_provider_float(&state, &product.provider, intent.cost_amount)
+        .await?;
 
     let key = db::find_dispatch_key(&state.pool, kid)
         .await

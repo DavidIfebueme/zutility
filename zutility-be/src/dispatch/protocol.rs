@@ -55,6 +55,9 @@ pub enum DispatchRequest {
     ProviderKind {
         utility_type: String,
     },
+    ProviderBalance {
+        provider: String,
+    },
     ConfiguredProviders,
     ProviderMetrics,
     SealingStatus,
@@ -82,6 +85,7 @@ pub enum DispatchResponse {
     DtoneCreate(UtilityPurchaseResponse),
     DtoneRequery(Option<DtoneTransaction>),
     ProviderKind(String),
+    ProviderBalance(Option<rust_decimal::Decimal>),
     ConfiguredProviders(Vec<String>),
     ProviderMetrics(String),
     SealingStatus(bool),

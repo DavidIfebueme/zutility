@@ -716,6 +716,11 @@ impl UtilityProvider for InlomaxClient {
         })
     }
 
+    async fn balance(&self) -> Result<Option<Decimal>, ProviderError> {
+        let response = self.get_json("balance").await?;
+        Ok(parse_balance_response(&response))
+    }
+
     fn verify_webhook(&self, headers: &HeaderMap, body: &[u8]) -> bool {
         use hmac::{Hmac, Mac};
         use sha2::Sha256;
@@ -784,6 +789,19 @@ fn is_not_found_reference(status: &str, message: &str) -> bool {
         && message.to_ascii_lowercase().contains("invalid reference")
 }
 
+fn parse_balance_response(response: &Value) -> Option<Decimal> {
+    let value = response
+        .get("data")
+        .and_then(|data| data.get("funds"))
+        .or_else(|| response.get("balance"))?;
+    let text = match value {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number.to_string(),
+        _ => return None,
+    };
+    text.parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -839,6 +857,19 @@ mod tests {
         assert!(is_not_found_reference("ERROR", "invalid reference"));
         assert!(!is_not_found_reference("error", "Insufficient funds"));
         assert!(!is_not_found_reference("success", "Invalid reference"));
+    }
+
+    #[test]
+    fn balance_response_is_parsed_from_funds_or_balance() {
+        assert_eq!(
+            parse_balance_response(&json!({"data": {"funds": "5556.475"}})),
+            Some(Decimal::new(5_556_475, 3))
+        );
+        assert_eq!(
+            parse_balance_response(&json!({"balance": 1200.5})),
+            Some(Decimal::new(12_005, 1))
+        );
+        assert_eq!(parse_balance_response(&json!({"data": {}})), None);
     }
 
     #[test]
