@@ -84,6 +84,8 @@ pub struct SealedPurchaseRelay {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SealedPurchaseResult {
+    #[serde(default)]
+    pub provider: Option<String>,
     pub status: crate::integrations::utility_provider::ProviderTxnStatus,
     pub provider_reference: String,
     pub provider_request_id: String,

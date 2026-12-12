@@ -2097,12 +2097,22 @@ pub async fn webhook_vtpass(
         Err(error) => return Err(internal_err(error)),
     };
 
-    let order_id = match Uuid::parse_str(&event.provider_request_id) {
-        Ok(id) => id,
-        Err(_) => {
-            tracing::warn!(request_id = %event.provider_request_id, "webhook request_id is not a valid order UUID");
-            return Ok(StatusCode::OK);
-        }
+    let order_id = if let Ok(id) = Uuid::parse_str(&event.provider_request_id) {
+        Some(id)
+    } else {
+        db::find_order_by_provider_reference(&state.pool, &event.provider_request_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|order| order.id)
+    };
+
+    let Some(order_id) = order_id else {
+        tracing::warn!(
+            reference = %event.provider_request_id,
+            "vtpass webhook reference does not match any order"
+        );
+        return Ok(StatusCode::NOT_FOUND);
     };
 
     match event.status {

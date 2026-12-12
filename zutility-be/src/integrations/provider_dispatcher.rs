@@ -269,34 +269,42 @@ impl ProviderDispatcher {
         request: &UtilityPurchaseRequest,
     ) -> Result<UtilityPurchaseResponse, ProviderError> {
         let primary = self.provider_for_name(provider)?;
-        let result = primary.pay(request).await;
 
-        let Err(error) = result else {
-            return result;
-        };
-
-        self.record_provider_error(primary.kind());
-
-        if matches!(error.kind, ProviderErrorKind::Outage)
-            && let Some(failover) = failover
-            && self.is_configured(failover)
-            && failover != provider
-        {
-            tracing::warn!(
-                provider,
-                failover,
-                error = %error,
-                "product provider outage, falling back to the recorded failover"
-            );
-            let secondary = self.provider_for_name(failover)?;
-            let retried = secondary.pay(request).await;
-            if retried.is_err() {
-                self.record_provider_error(secondary.kind());
+        match primary.pay(request).await {
+            Ok(mut response) => {
+                response.provider = Some(provider.to_owned());
+                Ok(response)
             }
-            return retried;
-        }
+            Err(error) => {
+                self.record_provider_error(primary.kind());
 
-        Err(error)
+                if matches!(error.kind, ProviderErrorKind::Outage)
+                    && let Some(failover) = failover
+                    && self.is_configured(failover)
+                    && failover != provider
+                {
+                    tracing::warn!(
+                        provider,
+                        failover,
+                        error = %error,
+                        "product provider outage, falling back to the recorded failover"
+                    );
+                    let secondary = self.provider_for_name(failover)?;
+                    match secondary.pay(request).await {
+                        Ok(mut response) => {
+                            response.provider = Some(failover.to_owned());
+                            Ok(response)
+                        }
+                        Err(error) => {
+                            self.record_provider_error(secondary.kind());
+                            Err(error)
+                        }
+                    }
+                } else {
+                    Err(error)
+                }
+            }
+        }
     }
 
     pub async fn requery_for_product(

@@ -221,6 +221,7 @@ impl UtilityProvider for RetryTrackingProvider {
             status: ProviderTxnStatus::Delivered,
             token: None,
             raw: serde_json::json!({}),
+            provider: None,
         })
     }
 
@@ -299,6 +300,7 @@ impl UtilityProvider for MockProvider {
             status: self.status,
             token: None,
             raw: serde_json::json!({}),
+            provider: None,
         })
     }
 

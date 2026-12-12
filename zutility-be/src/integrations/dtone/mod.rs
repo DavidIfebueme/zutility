@@ -859,6 +859,7 @@ fn purchase_response(request: &UtilityPurchaseRequest, payload: &Value) -> Utili
         status: transaction.status,
         token: transaction.token,
         raw: payload.clone(),
+        provider: None,
     }
 }
 

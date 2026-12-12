@@ -1019,6 +1019,7 @@ async fn dispatch_utility(
                 };
                 dispatcher.sealed_purchase(&relay).await.map(|result| {
                     crate::integrations::utility_provider::UtilityPurchaseResponse {
+                        provider: result.provider,
                         provider_reference: result.provider_reference,
                         provider_request_id: result.provider_request_id,
                         status: result.status,
@@ -1050,6 +1051,12 @@ async fn dispatch_utility(
 
     match response {
         Ok(result) => {
+            if let Some(provider) = result.provider.clone()
+                && let Err(error) = db::set_order_provider(pool, order.id, &provider).await
+            {
+                tracing::warn!(order_id = %order.id, error = %error, "failed to record the serving provider");
+            }
+
             if result.status != ProviderTxnStatus::Failed
                 && let Err(error) = db::mark_provider_accepted(pool, order.id).await
             {
@@ -1132,7 +1139,41 @@ async fn dispatch_utility(
                 );
             }
         }
+        Err(error) if matches!(error.kind, ProviderErrorKind::Permanent) => {
+            let detail = crate::domain::privacy::scrub_failure_text(&error.message);
+            db::record_failure(
+                pool,
+                order.id,
+                "provider_rejected",
+                crate::domain::order::USER_FAILURE_MESSAGE,
+                Some(&detail),
+            )
+            .await?;
+            let remedy = RemedySpec {
+                kind: RemedyKind::Delivery,
+                reason: RemedyReason::ProviderNotAcceptedPermanent,
+                amount_zec: None,
+                detail: serde_json::json!({ "reason": detail }),
+            };
+            fail_order_with_remedy(
+                state,
+                pool,
+                order.id,
+                "provider_rejected",
+                Some(&remedy),
+                "rejected",
+            )
+            .await;
+        }
         Err(error) => {
+            if matches!(error.kind, ProviderErrorKind::Outage)
+                && let Some(failover) = product
+                    .as_ref()
+                    .and_then(|product| product.failover_provider.as_deref())
+                && let Err(update_error) = db::set_order_provider(pool, order.id, failover).await
+            {
+                tracing::warn!(order_id = %order.id, error = %update_error, "failed to record the failover provider");
+            }
             tracing::warn!(order_id = %order.id, error = %error, "utility dispatch failed");
         }
     }
@@ -1147,10 +1188,10 @@ async fn requery_utility_dispatch(
     order: &db::OrderRow,
 ) -> Result<()> {
     let (product, _variation) = load_order_product(pool, order).await?;
-    let provider_name = match &product {
-        Some(product) => product.provider.clone(),
-        None => match &order.provider {
-            Some(provider) => provider.clone(),
+    let provider_name = match &order.provider {
+        Some(provider) => provider.clone(),
+        None => match &product {
+            Some(product) => product.provider.clone(),
             None => {
                 let kind = dispatcher
                     .provider_kind_for(&order.utility_type)
@@ -1217,18 +1258,53 @@ async fn requery_utility_dispatch(
         } else if provider_name != DTONE_PROVIDER_NAME
             && Utc::now() - started_at > chrono::Duration::hours(DTONE_RESOLUTION_TIMEOUT_HOURS)
         {
-            let failed = db::update_order_status_cas(
+            let remedy = RemedySpec {
+                kind: RemedyKind::Delivery,
+                reason: RemedyReason::ProviderAcceptedUnresolved,
+                amount_zec: None,
+                detail: serde_json::json!({
+                    "reference": reference,
+                    "hours": DTONE_RESOLUTION_TIMEOUT_HOURS,
+                }),
+            };
+            let failed = db::update_order_status_cas_with_remedy(
                 pool,
                 order.id,
                 "utility_dispatching",
                 "failed",
                 "dispatch_timeout",
                 serde_json::json!({ "reference": reference, "hours": DTONE_RESOLUTION_TIMEOUT_HOURS }),
+                Some(&remedy),
             )
             .await?;
 
             if failed {
                 tracing::error!(order_id = %order.id, "dispatch unresolved for 24 hours, failed");
+                db::record_failure(
+                    pool,
+                    order.id,
+                    "dispatch_timeout",
+                    crate::domain::order::USER_FAILURE_MESSAGE,
+                    Some(
+                        &serde_json::json!({
+                            "reference": reference,
+                            "hours": DTONE_RESOLUTION_TIMEOUT_HOURS,
+                        })
+                        .to_string(),
+                    ),
+                )
+                .await?;
+                notify_order(
+                    pool,
+                    order,
+                    "order_failed",
+                    "Order Failed",
+                    &format!(
+                        "Your {} payment could not be confirmed. Support will follow up.",
+                        order.utility_slug
+                    ),
+                    serde_json::json!({ "utility_slug": order.utility_slug, "reason": "dispatch_timeout" }),
+                );
                 let _ = state
                     .ws_hub
                     .broadcast_event(
@@ -1247,18 +1323,53 @@ async fn requery_utility_dispatch(
         && provider_name == DTONE_PROVIDER_NAME
         && Utc::now() - order.created_at > chrono::Duration::hours(DTONE_RESOLUTION_TIMEOUT_HOURS)
     {
-        let failed = db::update_order_status_cas(
+        let remedy = RemedySpec {
+            kind: RemedyKind::Delivery,
+            reason: RemedyReason::ProviderAcceptedUnresolved,
+            amount_zec: None,
+            detail: serde_json::json!({
+                "reference": reference,
+                "hours": DTONE_RESOLUTION_TIMEOUT_HOURS,
+            }),
+        };
+        let failed = db::update_order_status_cas_with_remedy(
             pool,
             order.id,
             "flagged_for_review",
             "failed",
             "dtone_resolution_timeout",
             serde_json::json!({ "reference": reference, "hours": DTONE_RESOLUTION_TIMEOUT_HOURS }),
+            Some(&remedy),
         )
         .await?;
 
         if failed {
             tracing::error!(order_id = %order.id, "dt one order unresolved for 24 hours, failed");
+            db::record_failure(
+                pool,
+                order.id,
+                "dtone_resolution_timeout",
+                crate::domain::order::USER_FAILURE_MESSAGE,
+                Some(
+                    &serde_json::json!({
+                        "reference": reference,
+                        "hours": DTONE_RESOLUTION_TIMEOUT_HOURS,
+                    })
+                    .to_string(),
+                ),
+            )
+            .await?;
+            notify_order(
+                pool,
+                order,
+                "order_failed",
+                "Order Failed",
+                &format!(
+                    "Your {} payment could not be confirmed. Support will follow up.",
+                    order.utility_slug
+                ),
+                serde_json::json!({ "utility_slug": order.utility_slug, "reason": "dtone_resolution_timeout" }),
+            );
             let _ = state
                 .ws_hub
                 .broadcast_event(
@@ -1476,7 +1587,18 @@ async fn complete_order(
 }
 
 async fn fail_order(state: &HttpState, pool: &PgPool, order_id: Uuid, reason: &str) {
-    match db::fail_order(pool, order_id).await {
+    fail_order_with_remedy(state, pool, order_id, reason, None, "unknown").await;
+}
+
+async fn fail_order_with_remedy(
+    state: &HttpState,
+    pool: &PgPool,
+    order_id: Uuid,
+    reason: &str,
+    remedy: Option<&RemedySpec>,
+    attempt_status: &str,
+) {
+    match db::fail_order_with_remedy(pool, order_id, remedy, attempt_status).await {
         Ok(true) => {}
         Ok(false) => {
             tracing::warn!(order_id = %order_id, "fail_order matched no dispatching order");
