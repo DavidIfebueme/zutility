@@ -1142,6 +1142,7 @@ async fn create_remedy_tx(
                 "UPDATE order_remedies
                  SET amount_zec = COALESCE(amount_zec, 0) + COALESCE($3, 0),
                      detail = $4,
+                     status = 'manual_review',
                      updated_at = now()
                  WHERE order_id = $1 AND kind = $2",
             )
@@ -1185,7 +1186,9 @@ async fn enqueue_ops_alert_tx(
     let received: Option<Decimal> = row.try_get("total_received")?;
     let received = received.unwrap_or(Decimal::ZERO);
     let failure_code: Option<String> = row.try_get("failure_code")?;
-    let failure_message: Option<String> = row.try_get("failure_message")?;
+    let failure_message: Option<String> = row
+        .try_get::<Option<String>, _>("failure_message")?
+        .map(|message| crate::domain::privacy::scrub_failure_text(&message));
     let created_at: DateTime<Utc> = row.try_get("created_at")?;
 
     let order = order_id.to_string();
@@ -1306,7 +1309,9 @@ pub async fn update_order_payment(
     if txid.is_some() {
         query.push_str(", txid = $4");
     }
-    query.push_str(" WHERE id = $3");
+    query.push_str(
+        " WHERE id = $3 AND status NOT IN ('completed', 'failed', 'expired', 'cancelled', 'reversed')",
+    );
 
     if txid.is_some() {
         sqlx::query(&query)

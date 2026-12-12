@@ -44,6 +44,7 @@ pub const DEFAULT_OPS_ALERT_EMAIL: &str = "apathy@zutility.xyz";
 const SCAN_CHECKPOINT: &str = "payment_scan";
 const SCAN_OVERLAP_SECONDS: i64 = 900;
 const SCAN_BACKFILL_SECONDS: i64 = 30 * 24 * 60 * 60;
+const SCAN_CHECKPOINT_LAG_SECONDS: i64 = 7_200;
 
 pub fn start_background_workers(state: HttpState, config: AppConfig, pool: PgPool) {
     start_http_heartbeat(&state);
@@ -202,18 +203,19 @@ fn start_order_orchestrator(state: HttpState, pool: PgPool) {
                         .iter()
                         .map(|order| order.created_at.timestamp().saturating_sub(600))
                         .min();
-                    let since_timestamp = match (active_since, checkpoint) {
-                        (Some(active), Some(checkpoint)) => {
-                            active.min(checkpoint.timestamp().saturating_sub(SCAN_OVERLAP_SECONDS))
-                        }
-                        (Some(active), None) => active,
-                        (None, Some(checkpoint)) => {
-                            checkpoint.timestamp().saturating_sub(SCAN_OVERLAP_SECONDS)
-                        }
-                        (None, None) => {
-                            Utc::now().timestamp().saturating_sub(SCAN_BACKFILL_SECONDS)
-                        }
-                    };
+                    let since_timestamp =
+                        match (active_since, checkpoint) {
+                            (Some(active), Some(checkpoint)) => active
+                                .min(checkpoint.timestamp().saturating_sub(SCAN_OVERLAP_SECONDS)),
+                            (Some(active), None) => active
+                                .min(Utc::now().timestamp().saturating_sub(SCAN_BACKFILL_SECONDS)),
+                            (None, Some(checkpoint)) => {
+                                checkpoint.timestamp().saturating_sub(SCAN_OVERLAP_SECONDS)
+                            }
+                            (None, None) => {
+                                Utc::now().timestamp().saturating_sub(SCAN_BACKFILL_SECONDS)
+                            }
+                        };
 
                     let (payments, scan_ok) = if let Some(client) = state.zcash_client.as_ref() {
                         match client
@@ -247,9 +249,13 @@ fn start_order_orchestrator(state: HttpState, pool: PgPool) {
                         }
                     }
 
+                    // Keep a lag so notes surfaced late by the wallet stay inside the next window.
+                    let checkpoint_through =
+                        Utc::now() - chrono::Duration::seconds(SCAN_CHECKPOINT_LAG_SECONDS);
                     if reconciled_ok
                         && let Err(error) =
-                            db::set_scan_checkpoint(&pool, SCAN_CHECKPOINT, Utc::now()).await
+                            db::set_scan_checkpoint(&pool, SCAN_CHECKPOINT, checkpoint_through)
+                                .await
                     {
                         tracing::warn!(error = %error, "failed to persist wallet scan checkpoint");
                     }
@@ -335,13 +341,25 @@ async fn process_order(
     }
 
     if let Some(transition) = expiry_transition(order_status, order.expires_at, now)? {
-        let expired = db::update_order_status_cas(
+        let received = order.total_received.unwrap_or(Decimal::ZERO);
+        let remedy = (received > Decimal::ZERO).then(|| RemedySpec {
+            kind: RemedyKind::Delivery,
+            reason: RemedyReason::PaymentBeforeExpiry,
+            amount_zec: Some(received),
+            detail: serde_json::json!({
+                "expired_at": now,
+                "received": received.to_string(),
+                "txid": order.txid,
+            }),
+        });
+        let expired = db::update_order_status_cas_with_remedy(
             pool,
             order.id,
             transition.from.as_db(),
             transition.to.as_db(),
             "order_expired",
             serde_json::json!({ "expired_at": now }),
+            remedy.as_ref(),
         )
         .await?;
         if expired {

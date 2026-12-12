@@ -82,6 +82,7 @@ pub enum RemedyReason {
     OrderFlagged,
     Underpaid,
     Overpaid,
+    PaymentBeforeExpiry,
     PaymentAfterClose,
     Delivered,
 }
@@ -98,6 +99,7 @@ impl RemedyReason {
             Self::OrderFlagged => "order_flagged",
             Self::Underpaid => "underpaid",
             Self::Overpaid => "overpaid",
+            Self::PaymentBeforeExpiry => "payment_before_expiry",
             Self::PaymentAfterClose => "payment_after_close",
             Self::Delivered => "delivered",
         }
@@ -158,6 +160,10 @@ mod tests {
         assert_eq!(RemedyKind::Overpayment.as_db(), "overpayment");
         assert_eq!(RemedyReason::Underpaid.as_db(), "underpaid");
         assert_eq!(RemedyReason::Overpaid.as_db(), "overpaid");
+        assert_eq!(
+            RemedyReason::PaymentBeforeExpiry.as_db(),
+            "payment_before_expiry"
+        );
         assert_eq!(
             RemedyReason::PaymentAfterClose.as_db(),
             "payment_after_close"

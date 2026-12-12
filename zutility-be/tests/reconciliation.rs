@@ -176,6 +176,29 @@ async fn closed_order_payment_opens_a_remedy_and_an_alert() {
     .expect("replay closed payment");
     assert!(!again);
 
+    let second = db::record_closed_order_payment(
+        &pool,
+        id,
+        Decimal::new(5, 5),
+        Decimal::new(7, 5),
+        "expired",
+        Some("tx-late-2"),
+        json!({ "txids": ["tx-late-2"] }),
+    )
+    .await
+    .expect("second closed payment");
+    assert!(second);
+
+    let accumulated: Option<Decimal> = sqlx::query_scalar(
+        "SELECT amount_zec FROM order_remedies
+         WHERE order_id = $1 AND kind = 'payment_after_close'",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .expect("accumulated amount");
+    assert_eq!(accumulated, Some(Decimal::new(7, 5)));
+
     let remedies: i64 =
         sqlx::query_scalar("SELECT count(*) FROM order_remedies WHERE order_id = $1")
             .bind(id)
@@ -347,6 +370,27 @@ async fn cancel_refuses_after_a_payment_is_seen() {
         db::cancel_unpaid_order(&pool, id).await.expect("cancel"),
         CancelOutcome::PaymentSeen
     );
+    cleanup(&pool, id, &address).await;
+}
+
+#[tokio::test]
+async fn terminal_order_payment_fields_are_only_written_by_reconciliation() {
+    let Some(pool) = support::pool().await else {
+        return;
+    };
+    let (id, address) = insert_order(&pool, "cancelled", Decimal::new(1, 4), None).await;
+
+    db::update_order_payment(&pool, id, 1, Decimal::new(5, 5), Some("tx-late"))
+        .await
+        .expect("update terminal payment");
+
+    let order = db::get_order_by_id(&pool, id)
+        .await
+        .expect("load order")
+        .expect("order exists");
+    assert_eq!(order.total_received, None);
+    assert_eq!(order.confirmations, 0);
+
     cleanup(&pool, id, &address).await;
 }
 
