@@ -1,6 +1,6 @@
 use crate::domain::money::{CurrencyCode, Money};
 use crate::domain::order::{OrderStatus, OrderStatusTransition};
-use crate::domain::remedy::{RemedyReason, RemedyStatus};
+use crate::domain::remedy::{RemedyKind, RemedyReason, RemedySpec, RemedyStatus};
 use crate::domain::secrets::{SecretField, Secrets};
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Utc};
@@ -1006,7 +1006,13 @@ pub async fn apply_order_status_transition(
     .execute(tx.as_mut())
     .await?;
 
-    create_remedy_tx(tx, transition.order_id, transition.transition.to.as_db()).await?;
+    create_remedy_tx(
+        tx,
+        transition.order_id,
+        transition.transition.to.as_db(),
+        None,
+    )
+    .await?;
 
     if transition.transition.to == OrderStatus::Completed {
         resolve_attempt_tx(tx, transition.order_id, "accepted", None).await?;
@@ -1031,6 +1037,19 @@ pub async fn update_order_status_cas(
     to_status: &str,
     event: &str,
     detail: Value,
+) -> Result<bool> {
+    update_order_status_cas_with_remedy(pool, order_id, from_status, to_status, event, detail, None)
+        .await
+}
+
+pub async fn update_order_status_cas_with_remedy(
+    pool: &PgPool,
+    order_id: Uuid,
+    from_status: &str,
+    to_status: &str,
+    event: &str,
+    detail: Value,
+    remedy: Option<&RemedySpec>,
 ) -> Result<bool> {
     let mut tx = begin_tx(pool).await?;
 
@@ -1065,7 +1084,7 @@ pub async fn update_order_status_cas(
     .execute(tx.as_mut())
     .await?;
 
-    create_remedy_tx(&mut tx, order_id, to_status).await?;
+    create_remedy_tx(&mut tx, order_id, to_status, remedy).await?;
 
     if to_status == "failed" {
         resolve_attempt_tx(&mut tx, order_id, "unknown", None).await?;
@@ -1080,21 +1099,125 @@ async fn create_remedy_tx(
     tx: &mut Transaction<'_, Postgres>,
     order_id: Uuid,
     status: &str,
+    spec: Option<&RemedySpec>,
 ) -> Result<()> {
-    let reason = match OrderStatus::from_db(status) {
-        Some(OrderStatus::Failed) => RemedyReason::ProviderUnknown,
-        Some(OrderStatus::FlaggedForReview) => RemedyReason::OrderFlagged,
-        _ => return Ok(()),
+    let (kind, reason, amount, detail) = match spec {
+        Some(spec) => (spec.kind, spec.reason, spec.amount_zec, spec.detail.clone()),
+        None => {
+            let reason = match OrderStatus::from_db(status) {
+                Some(OrderStatus::Failed) => RemedyReason::ProviderUnknown,
+                Some(OrderStatus::FlaggedForReview) => RemedyReason::OrderFlagged,
+                _ => return Ok(()),
+            };
+            (
+                RemedyKind::Delivery,
+                reason,
+                None,
+                Value::Object(Default::default()),
+            )
+        }
     };
 
-    sqlx::query(
-        "INSERT INTO order_remedies (order_id, reason_code, status)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (order_id) DO NOTHING",
+    let inserted = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO order_remedies (order_id, kind, reason_code, status, amount_zec, detail)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (order_id, kind) DO NOTHING
+         RETURNING id",
     )
     .bind(order_id)
+    .bind(kind.as_db())
     .bind(reason.as_db())
     .bind(RemedyStatus::ManualReview.as_db())
+    .bind(amount)
+    .bind(&detail)
+    .fetch_optional(tx.as_mut())
+    .await?;
+
+    match inserted {
+        Some(_) => {
+            enqueue_ops_alert_tx(tx, order_id, kind, reason, amount, &detail).await?;
+        }
+        None if kind == RemedyKind::PaymentAfterClose => {
+            sqlx::query(
+                "UPDATE order_remedies
+                 SET amount_zec = COALESCE(amount_zec, 0) + COALESCE($3, 0),
+                     detail = $4,
+                     updated_at = now()
+                 WHERE order_id = $1 AND kind = $2",
+            )
+            .bind(order_id)
+            .bind(kind.as_db())
+            .bind(amount)
+            .bind(&detail)
+            .execute(tx.as_mut())
+            .await?;
+        }
+        None => {}
+    }
+
+    Ok(())
+}
+
+async fn enqueue_ops_alert_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    order_id: Uuid,
+    kind: RemedyKind,
+    reason: RemedyReason,
+    amount: Option<Decimal>,
+    detail: &Value,
+) -> Result<()> {
+    let row = sqlx::query(
+        "SELECT utility_slug, status, zec_amount, total_received, failure_code,
+                failure_message, created_at
+         FROM orders WHERE id = $1",
+    )
+    .bind(order_id)
+    .fetch_optional(tx.as_mut())
+    .await?;
+
+    let Some(row) = row else {
+        return Ok(());
+    };
+
+    let utility_slug: String = row.try_get("utility_slug")?;
+    let status: String = row.try_get("status")?;
+    let expected: Decimal = row.try_get("zec_amount")?;
+    let received: Option<Decimal> = row.try_get("total_received")?;
+    let received = received.unwrap_or(Decimal::ZERO);
+    let failure_code: Option<String> = row.try_get("failure_code")?;
+    let failure_message: Option<String> = row.try_get("failure_message")?;
+    let created_at: DateTime<Utc> = row.try_get("created_at")?;
+
+    let order = order_id.to_string();
+    let subject = format!(
+        "[zutility] manual review: {utility_slug} {} ({})",
+        &order[..8],
+        reason.as_db()
+    );
+    let body = format!(
+        "order: {order}\nutility: {utility_slug}\nstatus: {status}\nreason: {}\nkind: {}\nin_review: {}\nexpected: {expected} ZEC\nreceived: {received} ZEC\nfailure_code: {}\nfailure_message: {}\ncreated_at: {}\ndetail: {}",
+        reason.as_db(),
+        kind.as_db(),
+        amount
+            .map(|value| format!("{value} ZEC"))
+            .unwrap_or_else(|| String::from("none")),
+        failure_code.as_deref().unwrap_or("none"),
+        failure_message.as_deref().unwrap_or("none"),
+        created_at.to_rfc3339(),
+        serde_json::to_string(detail).unwrap_or_default(),
+    );
+
+    sqlx::query(
+        "INSERT INTO ops_alerts (dedupe_key, order_id, remedy_kind, reason_code, subject, body)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (dedupe_key) DO NOTHING",
+    )
+    .bind(format!("{order}:{}", kind.as_db()))
+    .bind(order_id)
+    .bind(kind.as_db())
+    .bind(reason.as_db())
+    .bind(subject)
+    .bind(body)
     .execute(tx.as_mut())
     .await?;
 
@@ -1201,6 +1324,264 @@ pub async fn update_order_payment(
             .execute(pool)
             .await?;
     }
+
+    Ok(())
+}
+
+pub async fn find_order_by_deposit_address(
+    pool: &PgPool,
+    address: &str,
+) -> Result<Option<OrderRow>> {
+    let row = sqlx::query(&format!(
+        "SELECT {ORDER_COLUMNS}
+         FROM orders
+         WHERE deposit_address = $1
+         ORDER BY created_at DESC
+         LIMIT 1"
+    ))
+    .bind(address)
+    .fetch_optional(pool)
+    .await?;
+
+    row.map(map_order_row).transpose()
+}
+
+pub async fn closed_order_payment_total(pool: &PgPool, order_id: Uuid) -> Result<Decimal> {
+    let total: Option<Decimal> = sqlx::query_scalar(
+        "SELECT SUM(amount_zec) FROM payments
+         WHERE order_id = $1 AND status = 'seen'",
+    )
+    .bind(order_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(total.unwrap_or(Decimal::ZERO))
+}
+
+pub async fn record_closed_order_payment(
+    pool: &PgPool,
+    order_id: Uuid,
+    expected_total: Decimal,
+    received_total: Decimal,
+    status: &str,
+    txid: Option<&str>,
+    detail: Value,
+) -> Result<bool> {
+    let delta = received_total - expected_total;
+    if delta <= Decimal::ZERO {
+        return Ok(false);
+    }
+
+    let mut tx = begin_tx(pool).await?;
+
+    let rows_affected = sqlx::query(
+        "UPDATE orders
+         SET total_received = $3, txid = COALESCE(txid, $4)
+         WHERE id = $1 AND COALESCE(total_received, 0) = $2
+           AND status IN ('completed', 'failed', 'expired', 'cancelled', 'reversed')",
+    )
+    .bind(order_id)
+    .bind(expected_total)
+    .bind(received_total)
+    .bind(txid)
+    .execute(tx.as_mut())
+    .await?
+    .rows_affected();
+
+    if rows_affected == 0 {
+        tx.commit().await?;
+        return Ok(false);
+    }
+
+    let spec = RemedySpec {
+        kind: RemedyKind::PaymentAfterClose,
+        reason: RemedyReason::PaymentAfterClose,
+        amount_zec: Some(delta),
+        detail,
+    };
+    create_remedy_tx(&mut tx, order_id, status, Some(&spec)).await?;
+
+    tx.commit().await?;
+
+    Ok(true)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelOutcome {
+    Cancelled,
+    PaymentSeen,
+    InvalidStatus,
+}
+
+pub async fn cancel_unpaid_order(pool: &PgPool, order_id: Uuid) -> Result<CancelOutcome> {
+    let mut tx = begin_tx(pool).await?;
+
+    let row = sqlx::query("SELECT status, total_received FROM orders WHERE id = $1 FOR UPDATE")
+        .bind(order_id)
+        .fetch_optional(tx.as_mut())
+        .await?;
+
+    let Some(row) = row else {
+        tx.commit().await?;
+        return Ok(CancelOutcome::InvalidStatus);
+    };
+
+    let status: String = row.try_get("status")?;
+    let total_received: Option<Decimal> = row.try_get("total_received")?;
+
+    if status != "awaiting_payment" {
+        tx.commit().await?;
+        return Ok(CancelOutcome::InvalidStatus);
+    }
+
+    let payment_seen: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM payments WHERE order_id = $1 AND status = 'seen'
+         )",
+    )
+    .bind(order_id)
+    .fetch_one(tx.as_mut())
+    .await?;
+
+    if total_received.unwrap_or(Decimal::ZERO) > Decimal::ZERO || payment_seen {
+        tx.commit().await?;
+        return Ok(CancelOutcome::PaymentSeen);
+    }
+
+    sqlx::query(
+        "UPDATE orders SET status = 'cancelled' WHERE id = $1 AND status = 'awaiting_payment'",
+    )
+    .bind(order_id)
+    .execute(tx.as_mut())
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO audit_log (order_id, event, old_status, new_status, detail)
+         VALUES ($1, 'order_cancelled', 'awaiting_payment', 'cancelled', '{}'::jsonb)",
+    )
+    .bind(order_id)
+    .execute(tx.as_mut())
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(CancelOutcome::Cancelled)
+}
+
+pub async fn get_scan_checkpoint(pool: &PgPool, name: &str) -> Result<Option<DateTime<Utc>>> {
+    let checkpoint = sqlx::query_scalar::<_, DateTime<Utc>>(
+        "SELECT scanned_through FROM wallet_scan_checkpoints WHERE name = $1",
+    )
+    .bind(name)
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(checkpoint)
+}
+
+pub async fn set_scan_checkpoint(pool: &PgPool, name: &str, through: DateTime<Utc>) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO wallet_scan_checkpoints (name, scanned_through)
+         VALUES ($1, $2)
+         ON CONFLICT (name) DO UPDATE
+         SET scanned_through = EXCLUDED.scanned_through,
+             updated_at = now()",
+    )
+    .bind(name)
+    .bind(through)
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct OpsAlert {
+    pub id: Uuid,
+    pub subject: String,
+    pub body: String,
+    pub attempts: i32,
+}
+
+pub async fn claim_ops_alert(pool: &PgPool) -> Result<Option<OpsAlert>> {
+    let row = sqlx::query(
+        "WITH candidate AS (
+            SELECT id FROM ops_alerts
+            WHERE status = 'pending' AND next_attempt_at <= now()
+            ORDER BY created_at
+            FOR UPDATE SKIP LOCKED
+            LIMIT 1
+         )
+         UPDATE ops_alerts alert
+         SET status = 'sending',
+             attempts = alert.attempts + 1,
+             lease_until = now() + interval '2 minutes',
+             updated_at = now()
+         FROM candidate
+         WHERE alert.id = candidate.id
+         RETURNING alert.id, alert.subject, alert.body, alert.attempts",
+    )
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(row) = row else {
+        return Ok(None);
+    };
+
+    Ok(Some(OpsAlert {
+        id: row.try_get("id")?,
+        subject: row.try_get("subject")?,
+        body: row.try_get("body")?,
+        attempts: row.try_get("attempts")?,
+    }))
+}
+
+pub async fn requeue_stale_ops_alerts(pool: &PgPool) -> Result<u64> {
+    let rows = sqlx::query(
+        "UPDATE ops_alerts
+         SET status = 'pending', next_attempt_at = now(), lease_until = NULL, updated_at = now()
+         WHERE status = 'sending' AND lease_until < now()",
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+
+    Ok(rows)
+}
+
+pub async fn mark_ops_alert_sent(pool: &PgPool, id: Uuid) -> Result<()> {
+    sqlx::query(
+        "UPDATE ops_alerts
+         SET status = 'sent', sent_at = now(), lease_until = NULL, updated_at = now()
+         WHERE id = $1",
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
+pub async fn mark_ops_alert_failed(pool: &PgPool, id: Uuid, error: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE ops_alerts
+         SET status = CASE WHEN attempts >= 5 THEN 'failed' ELSE 'pending' END,
+             next_attempt_at = now() + make_interval(secs => CASE attempts
+                 WHEN 1 THEN 60
+                 WHEN 2 THEN 300
+                 WHEN 3 THEN 900
+                 WHEN 4 THEN 3600
+                 ELSE 21600
+             END),
+             last_error = $2,
+             lease_until = NULL,
+             updated_at = now()
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(error)
+    .execute(pool)
+    .await?;
 
     Ok(())
 }
@@ -1313,7 +1694,7 @@ pub async fn fail_order(pool: &PgPool, order_id: Uuid) -> Result<bool> {
         .await?;
 
         resolve_attempt_tx(&mut tx, order_id, "unknown", None).await?;
-        create_remedy_tx(&mut tx, order_id, "failed").await?;
+        create_remedy_tx(&mut tx, order_id, "failed", None).await?;
     }
 
     tx.commit().await?;
@@ -1798,7 +2179,7 @@ pub async fn record_webhook_and_transition(
     .execute(tx.as_mut())
     .await?;
 
-    create_remedy_tx(tx, order_id, &transition.to_status).await?;
+    create_remedy_tx(tx, order_id, &transition.to_status, None).await?;
 
     if matches!(transition.to_status.as_str(), "completed" | "reversed") {
         resolve_attempt_tx(

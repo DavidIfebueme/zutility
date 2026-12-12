@@ -517,6 +517,7 @@ fn base_config(base_url: &str, callback_ips: &str) -> AppConfig {
         brevo_api_key: None,
         brevo_sender_email: None,
         brevo_sender_name: None,
+        ops_alert_email: None,
         app_base_url: String::from("http://localhost:3000"),
         frontend_url: None,
         cookie_domain: None,

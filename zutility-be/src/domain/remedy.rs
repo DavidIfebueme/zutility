@@ -47,6 +47,31 @@ impl RemedyStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemedyKind {
+    Delivery,
+    PaymentAfterClose,
+    Overpayment,
+}
+
+impl RemedyKind {
+    pub fn as_db(self) -> &'static str {
+        match self {
+            Self::Delivery => "delivery",
+            Self::PaymentAfterClose => "payment_after_close",
+            Self::Overpayment => "overpayment",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemedySpec {
+    pub kind: RemedyKind,
+    pub reason: RemedyReason,
+    pub amount_zec: Option<rust_decimal::Decimal>,
+    pub detail: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemedyReason {
     ProviderNotAcceptedTransient,
     ProviderNotAcceptedPermanent,
@@ -55,6 +80,9 @@ pub enum RemedyReason {
     ProviderUnknown,
     ProviderAcceptedUnresolved,
     OrderFlagged,
+    Underpaid,
+    Overpaid,
+    PaymentAfterClose,
     Delivered,
 }
 
@@ -68,6 +96,9 @@ impl RemedyReason {
             Self::ProviderUnknown => "provider_unknown",
             Self::ProviderAcceptedUnresolved => "provider_accepted_unresolved",
             Self::OrderFlagged => "order_flagged",
+            Self::Underpaid => "underpaid",
+            Self::Overpaid => "overpaid",
+            Self::PaymentAfterClose => "payment_after_close",
             Self::Delivered => "delivered",
         }
     }
@@ -118,5 +149,18 @@ mod tests {
         assert!(!RemedyStatus::Closed.is_open());
         assert!(RemedyStatus::ManualReview.is_open());
         assert!(RemedyStatus::RefundSent.is_open());
+    }
+
+    #[test]
+    fn remedy_kinds_and_reasons_have_stable_database_values() {
+        assert_eq!(RemedyKind::Delivery.as_db(), "delivery");
+        assert_eq!(RemedyKind::PaymentAfterClose.as_db(), "payment_after_close");
+        assert_eq!(RemedyKind::Overpayment.as_db(), "overpayment");
+        assert_eq!(RemedyReason::Underpaid.as_db(), "underpaid");
+        assert_eq!(RemedyReason::Overpaid.as_db(), "overpaid");
+        assert_eq!(
+            RemedyReason::PaymentAfterClose.as_db(),
+            "payment_after_close"
+        );
     }
 }

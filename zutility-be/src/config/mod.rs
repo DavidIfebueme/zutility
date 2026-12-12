@@ -181,6 +181,8 @@ pub struct AppConfig {
     pub brevo_api_key: Option<SecretString>,
     pub brevo_sender_email: Option<String>,
     pub brevo_sender_name: Option<String>,
+    #[serde(default)]
+    pub ops_alert_email: Option<String>,
     pub app_base_url: String,
     pub frontend_url: Option<String>,
     #[serde(default)]
