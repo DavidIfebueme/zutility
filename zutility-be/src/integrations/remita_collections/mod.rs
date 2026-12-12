@@ -430,6 +430,7 @@ impl UtilityProvider for RemitaCollectionsClient {
                 "payment_identifier": payment_identifier,
                 "receipt_url": details.receipt_url,
             }),
+            provider: None,
         })
     }
 

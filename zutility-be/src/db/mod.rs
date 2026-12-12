@@ -1658,6 +1658,15 @@ pub async fn complete_order(
 }
 
 pub async fn fail_order(pool: &PgPool, order_id: Uuid) -> Result<bool> {
+    fail_order_with_remedy(pool, order_id, None, "unknown").await
+}
+
+pub async fn fail_order_with_remedy(
+    pool: &PgPool,
+    order_id: Uuid,
+    remedy: Option<&RemedySpec>,
+    attempt_status: &str,
+) -> Result<bool> {
     let mut tx = begin_tx(pool).await?;
 
     let current = sqlx::query(
@@ -1698,12 +1707,22 @@ pub async fn fail_order(pool: &PgPool, order_id: Uuid) -> Result<bool> {
         .execute(tx.as_mut())
         .await?;
 
-        resolve_attempt_tx(&mut tx, order_id, "unknown", None).await?;
-        create_remedy_tx(&mut tx, order_id, "failed", None).await?;
+        resolve_attempt_tx(&mut tx, order_id, attempt_status, None).await?;
+        create_remedy_tx(&mut tx, order_id, "failed", remedy).await?;
     }
 
     tx.commit().await?;
     Ok(rows_affected > 0)
+}
+
+pub async fn set_order_provider(pool: &PgPool, order_id: Uuid, provider: &str) -> Result<()> {
+    sqlx::query("UPDATE orders SET provider = $2 WHERE id = $1")
+        .bind(order_id)
+        .bind(provider)
+        .execute(pool)
+        .await?;
+
+    Ok(())
 }
 
 pub async fn store_provider_reference(

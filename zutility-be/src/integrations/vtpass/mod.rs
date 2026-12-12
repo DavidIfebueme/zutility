@@ -513,6 +513,7 @@ impl UtilityProvider for VtpassClient {
             status,
             token: envelope.token,
             raw: response,
+            provider: None,
         })
     }
 

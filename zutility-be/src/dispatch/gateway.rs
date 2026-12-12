@@ -261,6 +261,7 @@ impl SealedGateway {
             .map_err(sanitize_error)?;
 
         Ok(SealedPurchaseResult {
+            provider: response.provider.clone(),
             status: response.status,
             provider_reference: response.provider_reference,
             provider_request_id: response.provider_request_id,

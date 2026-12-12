@@ -419,6 +419,7 @@ impl UtilityProvider for RemitaClient {
             status,
             token: None,
             raw: response,
+            provider: None,
         })
     }
 
