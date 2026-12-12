@@ -1166,15 +1166,6 @@ async fn dispatch_utility(
             .await;
         }
         Err(error) => {
-            if matches!(error.kind, ProviderErrorKind::Outage)
-                && let Some(failover) = product
-                    .as_ref()
-                    .and_then(|product| product.failover_provider.as_deref())
-                && failover != order.provider.as_deref().unwrap_or_default()
-                && let Err(update_error) = db::set_order_provider(pool, order.id, failover).await
-            {
-                tracing::warn!(order_id = %order.id, error = %update_error, "failed to record the failover provider");
-            }
             tracing::warn!(order_id = %order.id, error = %error, "utility dispatch failed");
         }
     }

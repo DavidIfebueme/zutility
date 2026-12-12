@@ -2002,11 +2002,10 @@ pub async fn webhook_inlomax(
     let order_id = if let Ok(id) = Uuid::parse_str(&event.provider_request_id) {
         Some(id)
     } else {
-        db::find_order_by_provider_reference(&state.pool, &event.provider_request_id)
-            .await
-            .ok()
-            .flatten()
-            .map(|o| o.id)
+        match db::find_order_by_provider_reference(&state.pool, &event.provider_request_id).await {
+            Ok(order) => order.map(|order| order.id),
+            Err(error) => return Err(internal_err(error)),
+        }
     };
 
     let Some(order_id) = order_id else {
