@@ -1170,6 +1170,7 @@ async fn dispatch_utility(
                 && let Some(failover) = product
                     .as_ref()
                     .and_then(|product| product.failover_provider.as_deref())
+                && failover != order.provider.as_deref().unwrap_or_default()
                 && let Err(update_error) = db::set_order_provider(pool, order.id, failover).await
             {
                 tracing::warn!(order_id = %order.id, error = %update_error, "failed to record the failover provider");
@@ -1388,14 +1389,9 @@ async fn requery_utility_dispatch(
             .query_transaction("school_fees", &order.id.to_string())
             .await
     } else {
-        match &product {
-            Some(product) => {
-                dispatcher
-                    .requery_for_product(&product.provider, reference)
-                    .await
-            }
-            None => dispatcher.requery(&order.utility_type, reference).await,
-        }
+        dispatcher
+            .requery_for_product(&provider_name, reference)
+            .await
     };
 
     match response {
