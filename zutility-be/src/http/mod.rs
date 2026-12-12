@@ -402,6 +402,7 @@ pub fn router_with_pool(pool: Option<PgPool>) -> Router {
         brevo_api_key: None,
         brevo_sender_email: None,
         brevo_sender_name: None,
+        ops_alert_email: None,
         app_base_url: String::from("http://localhost:3000"),
         frontend_url: None,
         cookie_domain: None,

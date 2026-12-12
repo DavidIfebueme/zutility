@@ -61,7 +61,11 @@ impl EmailClient {
         self.send(to, "Reset your password — zutility", &html).await
     }
 
-    pub async fn send_waitlist_verification_email(&self, to: &str, verification_link: &str) -> Result<()> {
+    pub async fn send_waitlist_verification_email(
+        &self,
+        to: &str,
+        verification_link: &str,
+    ) -> Result<()> {
         let html = format!(
             r#"<html><body style="font-family:system-ui,sans-serif;max-width:480px;margin:0 auto;padding:24px;background:#0a0a0a;color:#fafafa">
   <div style="border:1px solid #262626;border-radius:12px;padding:32px;background:#141414">
@@ -77,10 +81,29 @@ impl EmailClient {
 </body></html>"#
         );
 
-        self.send(to, "Confirm your email — zutility waitlist", &html).await
+        self.send(to, "Confirm your email — zutility waitlist", &html)
+            .await
     }
 
-    pub async fn send_support_email(&self, from_email: &str, from_name: &str, subject: &str, message: &str) -> Result<()> {
+    pub async fn send_ops_alert(&self, to: &str, subject: &str, body: &str) -> Result<()> {
+        let html = format!(
+            r#"<html><body style="font-family:system-ui,sans-serif;max-width:640px;margin:0 auto;padding:24px;background:#0a0a0a;color:#fafafa">
+  <div style="border:1px solid #262626;border-radius:12px;padding:32px;background:#141414">
+    <h1 style="font-size:20px;margin:0 0 16px;color:#f4b731">Manual review required</h1>
+    <pre style="color:#d4d4d4;font-size:13px;line-height:1.6;white-space:pre-wrap;margin:0">{}"#,
+            escape_html(body)
+        );
+        let html = format!("{html}</pre></div></body></html>");
+        self.send(to, subject, &html).await
+    }
+
+    pub async fn send_support_email(
+        &self,
+        from_email: &str,
+        from_name: &str,
+        subject: &str,
+        message: &str,
+    ) -> Result<()> {
         let html = format!(
             r#"<html><body style="font-family:system-ui,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#0a0a0a;color:#fafafa">
   <div style="border:1px solid #262626;border-radius:12px;padding:32px;background:#141414">
@@ -97,7 +120,8 @@ impl EmailClient {
 </body></html>"#
         );
 
-        self.send(&self.sender_email, &format!("[Support] {subject}"), &html).await
+        self.send(&self.sender_email, &format!("[Support] {subject}"), &html)
+            .await
     }
 
     async fn send(&self, to: &str, subject: &str, html_content: &str) -> Result<()> {
@@ -130,4 +154,11 @@ impl EmailClient {
 
         Ok(())
     }
+}
+
+fn escape_html(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }

@@ -17,6 +17,7 @@ use crate::{
     domain::{
         gift::{GiftStatus, HeldGiftOutcome, held_gift_outcome},
         order::{OrderStatus, OrderStatusTransition, ThresholdPolicy},
+        remedy::{RemedyKind, RemedyReason, RemedySpec},
     },
     http::handlers::HttpState,
     integrations::{
@@ -38,6 +39,12 @@ use crate::{
 
 pub const DTONE_DISPATCH_TIMEOUT_FLAG: &str = "dtone_dispatch_timeout";
 pub const DTONE_RESOLUTION_TIMEOUT_HOURS: i64 = 24;
+pub const DEFAULT_OPS_ALERT_EMAIL: &str = "apathy@zutility.xyz";
+
+const SCAN_CHECKPOINT: &str = "payment_scan";
+const SCAN_OVERLAP_SECONDS: i64 = 900;
+const SCAN_BACKFILL_SECONDS: i64 = 30 * 24 * 60 * 60;
+const SCAN_CHECKPOINT_LAG_SECONDS: i64 = 7_200;
 
 pub fn start_background_workers(state: HttpState, config: AppConfig, pool: PgPool) {
     start_http_heartbeat(&state);
@@ -45,6 +52,7 @@ pub fn start_background_workers(state: HttpState, config: AppConfig, pool: PgPoo
     start_catalogue_refresher(state.clone(), config.clone(), pool.clone());
     start_order_orchestrator(state.clone(), pool.clone());
     start_address_pool_refill(state.clone(), config.clone(), pool.clone());
+    start_ops_alert_dispatcher(state.clone(), config.clone(), pool.clone());
     start_secrets_maintenance(state, config, pool);
 }
 
@@ -188,11 +196,27 @@ fn start_order_orchestrator(state: HttpState, pool: PgPool) {
 
             match db::list_active_orders(&pool).await {
                 Ok(orders) => {
-                    let since_timestamp = orders
+                    let checkpoint = db::get_scan_checkpoint(&pool, SCAN_CHECKPOINT)
+                        .await
+                        .unwrap_or(None);
+                    let active_since = orders
                         .iter()
                         .map(|order| order.created_at.timestamp().saturating_sub(600))
-                        .min()
-                        .unwrap_or_else(|| Utc::now().timestamp());
+                        .min();
+                    let since_timestamp =
+                        match (active_since, checkpoint) {
+                            (Some(active), Some(checkpoint)) => active
+                                .min(checkpoint.timestamp().saturating_sub(SCAN_OVERLAP_SECONDS)),
+                            (Some(active), None) => active
+                                .min(Utc::now().timestamp().saturating_sub(SCAN_BACKFILL_SECONDS)),
+                            (None, Some(checkpoint)) => {
+                                checkpoint.timestamp().saturating_sub(SCAN_OVERLAP_SECONDS)
+                            }
+                            (None, None) => {
+                                Utc::now().timestamp().saturating_sub(SCAN_BACKFILL_SECONDS)
+                            }
+                        };
+
                     let (payments, scan_ok) = if let Some(client) = state.zcash_client.as_ref() {
                         match client
                             .scan_payments(u32::try_from(since_timestamp).unwrap_or(0))
@@ -208,6 +232,14 @@ fn start_order_orchestrator(state: HttpState, pool: PgPool) {
                         (HashMap::new(), false)
                     };
 
+                    let mut reconciled_ok = scan_ok;
+                    if scan_ok
+                        && let Err(error) = reconcile_closed_order_payments(&pool, &payments).await
+                    {
+                        reconciled_ok = false;
+                        tracing::warn!(error = %error, "closed order payment reconciliation failed");
+                    }
+
                     for order in orders {
                         if let Err(error) =
                             process_order(&state, &dispatcher, &pool, &order, &payments, scan_ok)
@@ -215,6 +247,17 @@ fn start_order_orchestrator(state: HttpState, pool: PgPool) {
                         {
                             tracing::warn!(order_id = %order.id, error = %error, "order processing iteration failed");
                         }
+                    }
+
+                    // Keep a lag so notes surfaced late by the wallet stay inside the next window.
+                    let checkpoint_through =
+                        Utc::now() - chrono::Duration::seconds(SCAN_CHECKPOINT_LAG_SECONDS);
+                    if reconciled_ok
+                        && let Err(error) =
+                            db::set_scan_checkpoint(&pool, SCAN_CHECKPOINT, checkpoint_through)
+                                .await
+                    {
+                        tracing::warn!(error = %error, "failed to persist wallet scan checkpoint");
                     }
                 }
                 Err(error) => {
@@ -259,6 +302,23 @@ fn expiry_transition(
     )?))
 }
 
+fn material_overpay(expected: Decimal, received: Decimal) -> Option<Decimal> {
+    let excess = received - expected;
+    if excess <= Decimal::ZERO {
+        return None;
+    }
+
+    let relative = expected * Decimal::new(5, 3);
+    let dust = Decimal::new(1_000, 8);
+    let threshold = if relative > dust { relative } else { dust };
+
+    if excess >= threshold {
+        Some(excess)
+    } else {
+        None
+    }
+}
+
 async fn process_order(
     state: &HttpState,
     dispatcher: &DispatchClient,
@@ -281,13 +341,25 @@ async fn process_order(
     }
 
     if let Some(transition) = expiry_transition(order_status, order.expires_at, now)? {
-        let expired = db::update_order_status_cas(
+        let received = order.total_received.unwrap_or(Decimal::ZERO);
+        let remedy = (received > Decimal::ZERO).then(|| RemedySpec {
+            kind: RemedyKind::Delivery,
+            reason: RemedyReason::PaymentBeforeExpiry,
+            amount_zec: Some(received),
+            detail: serde_json::json!({
+                "expired_at": now,
+                "received": received.to_string(),
+                "txid": order.txid,
+            }),
+        });
+        let expired = db::update_order_status_cas_with_remedy(
             pool,
             order.id,
             transition.from.as_db(),
             transition.to.as_db(),
             "order_expired",
             serde_json::json!({ "expired_at": now }),
+            remedy.as_ref(),
         )
         .await?;
         if expired {
@@ -635,7 +707,19 @@ async fn detect_payment_and_progress(
     if confirmations_i32 >= required_confs {
         let threshold = order.zec_amount * Decimal::new(995, 3);
         if total_received < threshold {
-            db::update_order_status_cas(
+            let shortfall = order.zec_amount - total_received;
+            let remedy = RemedySpec {
+                kind: RemedyKind::Delivery,
+                reason: RemedyReason::Underpaid,
+                amount_zec: Some(shortfall),
+                detail: serde_json::json!({
+                    "expected": order.zec_amount.to_string(),
+                    "received": total_received.to_string(),
+                    "shortfall": shortfall.to_string(),
+                    "txids": &txids,
+                }),
+            };
+            db::update_order_status_cas_with_remedy(
                 pool,
                 order.id,
                 "payment_detected",
@@ -646,6 +730,7 @@ async fn detect_payment_and_progress(
                     "received": total_received.to_string(),
                     "txids": &txids,
                 }),
+                Some(&remedy),
             )
             .await?;
             events.push(WsOrderEvent::Flagged {
@@ -681,7 +766,20 @@ async fn detect_payment_and_progress(
                 ("payment_confirmed", "payment_confirmed")
             };
 
-            db::update_order_status_cas(
+            let remedy =
+                material_overpay(order.zec_amount, total_received).map(|excess| RemedySpec {
+                    kind: RemedyKind::Overpayment,
+                    reason: RemedyReason::Overpaid,
+                    amount_zec: Some(excess),
+                    detail: serde_json::json!({
+                        "expected": order.zec_amount.to_string(),
+                        "received": total_received.to_string(),
+                        "excess": excess.to_string(),
+                        "txids": &txids,
+                    }),
+                });
+
+            db::update_order_status_cas_with_remedy(
                 pool,
                 order.id,
                 "payment_detected",
@@ -692,6 +790,7 @@ async fn detect_payment_and_progress(
                     "gift_hold": hold_for_claim,
                     "txids": &txids,
                 }),
+                remedy.as_ref(),
             )
             .await?;
 
@@ -1414,6 +1513,140 @@ async fn fail_order(state: &HttpState, pool: &PgPool, order_id: Uuid, reason: &s
     }
 }
 
+async fn reconcile_closed_order_payments(
+    pool: &PgPool,
+    payments: &HashMap<String, Vec<ReceivedNote>>,
+) -> Result<()> {
+    for (address, notes) in payments {
+        let Some(order) = db::find_order_by_deposit_address(pool, address).await? else {
+            continue;
+        };
+        let status = order.status()?;
+        if !status.is_terminal() {
+            continue;
+        }
+
+        for (note, note_index) in notes.iter().zip(note_ordinals(notes)) {
+            if let Err(error) = db::record_payment(
+                pool,
+                order.id,
+                &note.txid,
+                &note.address,
+                note.amount,
+                note_index,
+                i32::try_from(note.confirmations).unwrap_or(i32::MAX),
+            )
+            .await
+            {
+                tracing::warn!(
+                    order_id = %order.id,
+                    txid = %note.txid,
+                    error = %error,
+                    "failed to record closed order payment"
+                );
+            }
+        }
+
+        let previous_total = order.total_received.unwrap_or(Decimal::ZERO);
+        let ledger_total = db::closed_order_payment_total(pool, order.id).await?;
+        if ledger_total <= previous_total {
+            continue;
+        }
+
+        let mut txids: Vec<String> = notes.iter().map(|note| note.txid.clone()).collect();
+        txids.sort();
+        txids.dedup();
+
+        let detail = serde_json::json!({
+            "previous_total": previous_total.to_string(),
+            "received_total": ledger_total.to_string(),
+            "txids": &txids,
+        });
+
+        match db::record_closed_order_payment(
+            pool,
+            order.id,
+            previous_total,
+            ledger_total,
+            status.as_db(),
+            txids.first().map(String::as_str),
+            detail,
+        )
+        .await
+        {
+            Ok(true) => tracing::warn!(
+                order_id = %order.id,
+                status = status.as_db(),
+                amount = %ledger_total,
+                "payment received after order closed"
+            ),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(order_id = %order.id, error = %error, "failed to reconcile closed order payment");
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn start_ops_alert_dispatcher(state: HttpState, config: AppConfig, pool: PgPool) {
+    let Some(email) = state.email_client.clone() else {
+        tracing::warn!("email client is not configured — manual review alerts will stay queued");
+        return;
+    };
+    let to = config
+        .ops_alert_email
+        .clone()
+        .unwrap_or_else(|| DEFAULT_OPS_ALERT_EMAIL.to_string());
+    let jobs = state.observability.jobs();
+
+    tokio::spawn(async move {
+        let mut ticker = interval(Duration::from_secs(15));
+        loop {
+            ticker.tick().await;
+            jobs.mark_alive("ops_alert_dispatcher");
+
+            if let Err(error) = db::requeue_stale_ops_alerts(&pool).await {
+                tracing::warn!(error = %error, "failed to requeue stale ops alerts");
+            }
+
+            loop {
+                match db::claim_ops_alert(&pool).await {
+                    Ok(Some(alert)) => {
+                        match email.send_ops_alert(&to, &alert.subject, &alert.body).await {
+                            Ok(()) => {
+                                if let Err(error) = db::mark_ops_alert_sent(&pool, alert.id).await {
+                                    tracing::warn!(alert_id = %alert.id, error = %error, "failed to mark ops alert sent");
+                                }
+                            }
+                            Err(error) => {
+                                let message = error.to_string();
+                                tracing::warn!(
+                                    alert_id = %alert.id,
+                                    attempts = alert.attempts,
+                                    error = %message,
+                                    "manual review alert send failed"
+                                );
+                                if let Err(mark_error) =
+                                    db::mark_ops_alert_failed(&pool, alert.id, &message).await
+                                {
+                                    tracing::warn!(alert_id = %alert.id, error = %mark_error, "failed to record ops alert failure");
+                                }
+                            }
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        tracing::warn!(error = %error, "failed to claim ops alert");
+                        break;
+                    }
+                }
+            }
+        }
+    });
+}
+
 fn start_secrets_maintenance(state: HttpState, config: AppConfig, pool: PgPool) {
     let jobs = state.observability.jobs();
     let Some(secrets) = state.secrets.clone() else {
@@ -1525,7 +1758,7 @@ fn start_address_pool_refill(state: HttpState, _config: AppConfig, pool: PgPool)
 
 #[cfg(test)]
 mod tests {
-    use super::{expiry_transition, note_ordinals, primary_txid};
+    use super::{expiry_transition, material_overpay, note_ordinals, primary_txid};
     use crate::domain::order::{OrderStatus, OrderStatusTransition};
     use crate::integrations::zcash::ReceivedNote;
     use chrono::Utc;
@@ -1546,6 +1779,29 @@ mod tests {
         let expected = Decimal::new(100_000_000, 8);
         let threshold = expected * Decimal::new(995, 3);
         assert_eq!(threshold, Decimal::new(99_500_000, 8));
+    }
+
+    #[test]
+    fn exact_payment_is_not_an_overpay() {
+        assert!(material_overpay(Decimal::new(1_000_000, 8), Decimal::new(1_000_000, 8)).is_none());
+    }
+
+    #[test]
+    fn overpay_below_the_dust_floor_is_ignored() {
+        assert!(material_overpay(Decimal::new(1_000_000, 8), Decimal::new(1_000_005, 8)).is_none());
+    }
+
+    #[test]
+    fn overpay_above_the_relative_band_is_material() {
+        let excess = material_overpay(Decimal::new(1_000_000, 8), Decimal::new(1_010_000, 8));
+        assert_eq!(excess, Some(Decimal::new(10_000, 8)));
+    }
+
+    #[test]
+    fn overpay_between_the_band_and_the_dust_floor_is_ignored() {
+        assert!(
+            material_overpay(Decimal::new(100_000_000, 8), Decimal::new(100_200_000, 8)).is_none()
+        );
     }
 
     #[test]

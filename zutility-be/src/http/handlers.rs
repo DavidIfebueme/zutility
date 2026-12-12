@@ -1396,34 +1396,31 @@ pub async fn cancel_order(
         return Err(ApiError::forbidden("access denied"));
     }
 
-    let status = order.status().map_err(internal_err)?;
-    if !status.can_transition_to(OrderStatus::Cancelled) {
-        return Err(ApiError::conflict(
-            "order can only be cancelled in awaiting_payment",
-        ));
+    match db::cancel_unpaid_order(&state.pool, order_id)
+        .await
+        .map_err(internal_err)?
+    {
+        db::CancelOutcome::Cancelled => {}
+        db::CancelOutcome::PaymentSeen => {
+            return Err(ApiError::conflict(
+                "a payment has been detected for this order; wait for it to confirm",
+            ));
+        }
+        db::CancelOutcome::InvalidStatus => {
+            return Err(ApiError::conflict(
+                "order can only be cancelled in awaiting_payment",
+            ));
+        }
     }
-
-    let cancelled = db::update_order_status_cas(
-        &state.pool,
-        order_id,
-        status.as_db(),
-        OrderStatus::Cancelled.as_db(),
-        "order_cancelled",
-        serde_json::json!({}),
-    )
-    .await
-    .map_err(internal_err)?;
 
     db::cancel_gift_by_order_id(&state.pool, order_id)
         .await
         .map_err(internal_err)?;
 
-    if cancelled {
-        let _ = state
-            .ws_hub
-            .broadcast_event(order_id, &WsOrderEvent::Cancelled)
-            .await;
-    }
+    let _ = state
+        .ws_hub
+        .broadcast_event(order_id, &WsOrderEvent::Cancelled)
+        .await;
 
     Ok(Json(CancelOrderResponse { success: true }))
 }

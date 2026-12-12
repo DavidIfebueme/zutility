@@ -209,6 +209,7 @@ pub fn app_config(dtone_base_url: Option<&str>, catalogue_max_age_minutes: u32) 
         brevo_api_key: None,
         brevo_sender_email: None,
         brevo_sender_name: None,
+        ops_alert_email: None,
         app_base_url: String::from("http://localhost:3000"),
         frontend_url: None,
         cookie_domain: None,

@@ -55,6 +55,13 @@ impl OrderStatus {
         }
     }
 
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::Expired | Self::Failed | Self::Cancelled | Self::Reversed
+        )
+    }
+
     pub fn can_transition_to(self, next: Self) -> bool {
         matches!(
             (self, next),
