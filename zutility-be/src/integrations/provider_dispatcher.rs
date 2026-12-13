@@ -268,35 +268,70 @@ impl ProviderDispatcher {
         failover: Option<&str>,
         request: &UtilityPurchaseRequest,
     ) -> Result<UtilityPurchaseResponse, ProviderError> {
-        let primary = self.provider_for_name(provider)?;
-        let result = primary.pay(request).await;
+        match self.provider_for_name(provider) {
+            Ok(primary) => match primary.pay(request).await {
+                Ok(mut response) => {
+                    response.provider = Some(provider.to_owned());
+                    Ok(response)
+                }
+                Err(error) => {
+                    self.record_provider_error(primary.kind());
 
-        let Err(error) = result else {
-            return result;
-        };
-
-        self.record_provider_error(primary.kind());
-
-        if matches!(error.kind, ProviderErrorKind::Outage)
-            && let Some(failover) = failover
-            && self.is_configured(failover)
-            && failover != provider
-        {
-            tracing::warn!(
-                provider,
-                failover,
-                error = %error,
-                "product provider outage, falling back to the recorded failover"
-            );
-            let secondary = self.provider_for_name(failover)?;
-            let retried = secondary.pay(request).await;
-            if retried.is_err() {
-                self.record_provider_error(secondary.kind());
+                    if matches!(error.kind, ProviderErrorKind::Outage)
+                        && let Some(failover) = failover
+                        && self.is_configured(failover)
+                        && failover != provider
+                    {
+                        tracing::warn!(
+                            provider,
+                            failover,
+                            error = %error,
+                            "product provider outage, falling back to the recorded failover"
+                        );
+                        let secondary = self.provider_for_name(failover)?;
+                        match secondary.pay(request).await {
+                            Ok(mut response) => {
+                                response.provider = Some(failover.to_owned());
+                                Ok(response)
+                            }
+                            Err(error) => {
+                                self.record_provider_error(secondary.kind());
+                                Err(error)
+                            }
+                        }
+                    } else {
+                        Err(error)
+                    }
+                }
+            },
+            Err(error) => {
+                if matches!(error.kind, ProviderErrorKind::Outage)
+                    && let Some(failover) = failover
+                    && self.is_configured(failover)
+                    && failover != provider
+                {
+                    tracing::warn!(
+                        provider,
+                        failover,
+                        error = %error,
+                        "primary is not configured, falling back to the recorded failover"
+                    );
+                    let secondary = self.provider_for_name(failover)?;
+                    match secondary.pay(request).await {
+                        Ok(mut response) => {
+                            response.provider = Some(failover.to_owned());
+                            Ok(response)
+                        }
+                        Err(error) => {
+                            self.record_provider_error(secondary.kind());
+                            Err(error)
+                        }
+                    }
+                } else {
+                    Err(error)
+                }
             }
-            return retried;
         }
-
-        Err(error)
     }
 
     pub async fn requery_for_product(
@@ -347,28 +382,38 @@ impl ProviderDispatcher {
         request: &UtilityPurchaseRequest,
     ) -> Result<UtilityPurchaseResponse, ProviderError> {
         let provider = self.provider_for(utility_type)?;
-        let result = provider.pay(request).await;
 
-        if let Err(ref error) = result {
-            self.record_provider_error(provider.kind());
-            if matches!(error.kind, ProviderErrorKind::Outage) {
-                if INLOMAX_UTILITY_TYPES.contains(&utility_type) && self.clients.inlomax.is_some() {
-                    tracing::warn!(error = %error, "inlomax outage, falling back to vtpass");
-                    return self.clients.vtpass.pay(request).await;
-                }
-                if utility_type == "electricity"
-                    && let Some(ref remita) = self.clients.remita
-                {
-                    tracing::warn!(error = %error, "primary electricity outage, falling back to remita");
-                    return remita.pay(request).await;
-                }
+        match provider.pay(request).await {
+            Ok(mut response) => {
+                response.provider = Some(provider.kind().as_label().to_owned());
+                Ok(response)
             }
-            if matches!(error.kind, ProviderErrorKind::Transient) {
-                tracing::warn!(error = %error, "provider transient error, NOT falling back — will requery next cycle");
+            Err(error) => {
+                self.record_provider_error(provider.kind());
+                if matches!(error.kind, ProviderErrorKind::Outage) {
+                    if INLOMAX_UTILITY_TYPES.contains(&utility_type)
+                        && self.clients.inlomax.is_some()
+                    {
+                        tracing::warn!(error = %error, "inlomax outage, falling back to vtpass");
+                        let mut response = self.clients.vtpass.pay(request).await?;
+                        response.provider = Some(String::from("vtpass"));
+                        return Ok(response);
+                    }
+                    if utility_type == "electricity"
+                        && let Some(ref remita) = self.clients.remita
+                    {
+                        tracing::warn!(error = %error, "primary electricity outage, falling back to remita");
+                        let mut response = remita.pay(request).await?;
+                        response.provider = Some(String::from("remita"));
+                        return Ok(response);
+                    }
+                }
+                if matches!(error.kind, ProviderErrorKind::Transient) {
+                    tracing::warn!(error = %error, "provider transient error, NOT falling back — will requery next cycle");
+                }
+                Err(error)
             }
         }
-
-        result
     }
 
     pub async fn requery(

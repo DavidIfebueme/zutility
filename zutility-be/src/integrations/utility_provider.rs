@@ -148,6 +148,8 @@ pub enum ProviderTxnStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UtilityPurchaseResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     pub provider_reference: String,
     pub provider_request_id: String,
     pub status: ProviderTxnStatus,
@@ -343,6 +345,7 @@ mod tests {
                 status: super::ProviderTxnStatus::Delivered,
                 token: None,
                 raw: serde_json::json!({}),
+                provider: None,
             })
         }
 

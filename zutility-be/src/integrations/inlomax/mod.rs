@@ -677,6 +677,7 @@ impl UtilityProvider for InlomaxClient {
             status,
             token,
             raw: response,
+            provider: None,
         })
     }
 
