@@ -4,6 +4,7 @@ use axum::{
     Json,
     extract::{Extension, Path, Query, State},
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use chrono::{Duration, Utc};
 use rand::RngExt;
 use rust_decimal::Decimal;
@@ -27,7 +28,9 @@ use crate::{
         error::ApiError,
         handlers::{
             DEFAULT_COUNTRY_ISO2, DisplayContext, HttpState, generate_token,
-            get_or_create_rate_snapshot, slug_to_utility_type,
+            get_or_create_rate_snapshot, idempotency_request_hash, is_idempotency_conflict,
+            normalize_idempotency_key, order_create_response, slug_to_utility_type,
+            verify_idempotency_request_hash,
         },
         mw::AuthenticatedUser,
         types::{
@@ -52,6 +55,75 @@ fn generate_gift_code() -> String {
     (0..GIFT_CODE_LENGTH)
         .map(|_| GIFT_CODE_ALPHABET[rng.random_range(0..GIFT_CODE_ALPHABET.len())] as char)
         .collect()
+}
+
+fn gift_code_from_idempotency_key(
+    secret: &secrecy::SecretString,
+    user_id: Uuid,
+    key: &str,
+) -> Result<String, ApiError> {
+    let digest = auth::hash_order_token(secret, &format!("gift-idempotency:{user_id}:{key}"))
+        .map_err(internal_err)?;
+    let bytes = BASE64.decode(digest).map_err(internal_err)?;
+    if bytes.len() < GIFT_CODE_LENGTH {
+        return Err(ApiError::internal("gift code digest is too short"));
+    }
+    Ok(bytes
+        .iter()
+        .take(GIFT_CODE_LENGTH)
+        .map(|byte| GIFT_CODE_ALPHABET[usize::from(*byte) % GIFT_CODE_ALPHABET.len()] as char)
+        .collect())
+}
+
+fn gift_fingerprint(payload: &CreateGiftRequest) -> Result<String, ApiError> {
+    idempotency_request_hash(
+        "gift",
+        &serde_json::json!({
+            "utility_type": payload.utility_type.trim(),
+            "utility_slug": payload.utility_slug.trim(),
+            "amount_ngn": payload.amount_ngn,
+            "zec_address_type": payload.zec_address_type,
+            "variation_code": payload.variation_code,
+            "message": payload.message.as_deref().map(str::trim),
+            "fallback_service_ref": payload.fallback_service_ref.as_deref().map(str::trim),
+            "claim_window_hours": payload.claim_window_hours,
+            "hide_sender_name": payload.hide_sender_name.unwrap_or(false),
+        }),
+    )
+}
+
+async fn replay_gift_idempotency(
+    state: &HttpState,
+    user_id: Uuid,
+    existing: db::IdempotentOrder,
+    key: &str,
+    expected_hash: &str,
+) -> Result<Json<CreateGiftResponse>, ApiError> {
+    verify_idempotency_request_hash(&existing, expected_hash)?;
+    let gift = db::find_gift_by_order_id(&state.pool, existing.order.id)
+        .await
+        .map_err(internal_err)?
+        .ok_or_else(|| {
+            ApiError::conflict("idempotency_key was already used with a different request")
+        })?;
+    let gift_code = gift_code_from_idempotency_key(&state.order_token_hmac_secret, user_id, key)?;
+    let code_hash =
+        auth::hash_order_token(&state.order_token_hmac_secret, &gift_code).map_err(internal_err)?;
+    if code_hash != gift.code_hash {
+        return Err(ApiError::conflict(
+            "idempotency_key was already used and the gift link has changed",
+        ));
+    }
+    Ok(Json(CreateGiftResponse {
+        gift_id: gift.id,
+        gift_url: format!(
+            "{}/gift/{gift_code}",
+            state.app_base_url.trim_end_matches('/')
+        ),
+        gift_code,
+        claim_window_hours: i64::from(gift.claim_window_hours),
+        order: order_create_response(&existing.order),
+    }))
 }
 
 fn resolve_sender_name(display_name: Option<String>, hide_sender_name: bool) -> Option<String> {
@@ -240,6 +312,27 @@ pub async fn create_gift(
     Extension(auth_user): Extension<AuthenticatedUser>,
     Json(payload): Json<CreateGiftRequest>,
 ) -> Result<Json<CreateGiftResponse>, ApiError> {
+    let idempotency_key = normalize_idempotency_key(payload.idempotency_key.as_deref())?;
+    let idempotency_hash = idempotency_key
+        .as_deref()
+        .map(|_| gift_fingerprint(&payload))
+        .transpose()?;
+    if let Some(key) = idempotency_key.as_deref()
+        && let Some(existing) =
+            db::find_order_by_idempotency_key(&state.pool, auth_user.user_id, key)
+                .await
+                .map_err(internal_err)?
+    {
+        return replay_gift_idempotency(
+            &state,
+            auth_user.user_id,
+            existing,
+            key,
+            idempotency_hash.as_deref().unwrap_or_default(),
+        )
+        .await;
+    }
+
     if payload.utility_type.trim().is_empty() {
         return Err(ApiError::bad_request("utility_type is required"));
     }
@@ -348,7 +441,12 @@ pub async fn create_gift(
     let access_token_hash =
         auth::hash_order_token(&state.order_token_hmac_secret, &generate_token(48))
             .map_err(internal_err)?;
-    let gift_code = generate_gift_code();
+    let gift_code = match idempotency_key.as_deref() {
+        Some(key) => {
+            gift_code_from_idempotency_key(&state.order_token_hmac_secret, auth_user.user_id, key)?
+        }
+        None => generate_gift_code(),
+    };
     let gift_code_hash =
         auth::hash_order_token(&state.order_token_hmac_secret, &gift_code).map_err(internal_err)?;
 
@@ -416,6 +514,23 @@ pub async fn create_gift(
     db::set_order_user_id_tx(&mut tx, order_id, auth_user.user_id)
         .await
         .map_err(internal_err)?;
+    if let Some(key) = idempotency_key.as_deref() {
+        let hash = idempotency_hash.as_deref().unwrap_or_default();
+        if let Err(error) = db::set_order_idempotency_key_tx(&mut tx, order_id, key, hash).await {
+            if is_idempotency_conflict(&error) {
+                drop(tx);
+                if let Some(existing) =
+                    db::find_order_by_idempotency_key(&state.pool, auth_user.user_id, key)
+                        .await
+                        .map_err(internal_err)?
+                {
+                    return replay_gift_idempotency(&state, auth_user.user_id, existing, key, hash)
+                        .await;
+                }
+            }
+            return Err(internal_err(error));
+        }
+    }
 
     let gift_id = db::insert_gift_tx(
         &mut tx,

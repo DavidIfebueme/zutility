@@ -3168,13 +3168,19 @@ pub async fn set_order_user_id_tx(
     Ok(())
 }
 
+#[derive(Debug, Clone)]
+pub struct IdempotentOrder {
+    pub order: OrderRow,
+    pub request_hash: Option<String>,
+}
+
 pub async fn find_order_by_idempotency_key(
     pool: &PgPool,
     user_id: Uuid,
     key: &str,
-) -> Result<Option<OrderRow>> {
+) -> Result<Option<IdempotentOrder>> {
     let row = sqlx::query(&format!(
-        "SELECT {ORDER_COLUMNS}
+        "SELECT {ORDER_COLUMNS}, idempotency_request_hash
          FROM orders
          WHERE user_id = $1 AND idempotency_key = $2
          LIMIT 1"
@@ -3184,19 +3190,31 @@ pub async fn find_order_by_idempotency_key(
     .fetch_optional(pool)
     .await?;
 
-    row.map(map_order_row).transpose()
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let request_hash: Option<String> = row.try_get("idempotency_request_hash")?;
+    let order = map_order_row(row)?;
+    Ok(Some(IdempotentOrder {
+        order,
+        request_hash,
+    }))
 }
 
 pub async fn set_order_idempotency_key_tx(
     tx: &mut Transaction<'_, Postgres>,
     order_id: Uuid,
     key: &str,
+    request_hash: &str,
 ) -> Result<()> {
-    sqlx::query("UPDATE orders SET idempotency_key = $2 WHERE id = $1")
-        .bind(order_id)
-        .bind(key)
-        .execute(tx.as_mut())
-        .await?;
+    sqlx::query(
+        "UPDATE orders SET idempotency_key = $2, idempotency_request_hash = $3 WHERE id = $1",
+    )
+    .bind(order_id)
+    .bind(key)
+    .bind(request_hash)
+    .execute(tx.as_mut())
+    .await?;
 
     Ok(())
 }

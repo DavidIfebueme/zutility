@@ -403,6 +403,34 @@ export default function PayPage() {
     submittingRef.current = true
     setIsLoading(true)
     try {
+      if (!idempotencyNonceRef.current) idempotencyNonceRef.current = newIdempotencyNonce()
+      const idempotencyKey = await orderIdempotencyKey(
+        idempotencyNonceRef.current,
+        JSON.stringify(
+          isGift
+            ? {
+                kind: "gift",
+                product_id: product.id,
+                country_iso2: country.iso2,
+                variation_code: variationCode ?? null,
+                amount_ngn: Math.round(Number(selection.amount)),
+                message: giftMessage.trim() || null,
+                fallback_service_ref: fallbackReference ?? null,
+                claim_window_hours: giftWindowHours,
+                hide_sender_name: giftHideName,
+              }
+            : {
+                product_id: product.id,
+                country_iso2: country.iso2,
+                variation_code: variationCode ?? null,
+                amount,
+                currency: product.currency,
+                reference,
+                inputs: trimmedInputs,
+              }
+        )
+      )
+
       if (isGift) {
         const gift = await apiPost<CreateGiftResponse>("/api/v1/gifts", {
           utility_type: categoryUtilityType(productCategory),
@@ -414,6 +442,7 @@ export default function PayPage() {
           fallback_service_ref: fallbackReference,
           claim_window_hours: giftWindowHours,
           hide_sender_name: giftHideName,
+          idempotency_key: idempotencyKey,
         })
         setActiveOrder(gift.order, user?.id ?? null)
         toast.success("Gift created")
@@ -432,20 +461,6 @@ export default function PayPage() {
         settlement: { currency: product.currency, amount },
         inputs: trimmedInputs,
       })
-
-      if (!idempotencyNonceRef.current) idempotencyNonceRef.current = newIdempotencyNonce()
-      const idempotencyKey = await orderIdempotencyKey(
-        idempotencyNonceRef.current,
-        JSON.stringify({
-          product_id: product.id,
-          country_iso2: country.iso2,
-          variation_code: variationCode ?? null,
-          amount,
-          currency: product.currency,
-          reference,
-          inputs: trimmedInputs,
-        })
-      )
 
       if (product.sealed_dispatch) {
         if (!user?.id) {

@@ -195,20 +195,23 @@ async function handleResponse<T>(response: Response, originalRequest: () => Prom
       const retryRes = await originalRequest()
       if (retryRes.status === 401) {
         await endSession()
-        throw new Error('Session expired')
+        throw new ApiRequestError('Session expired', 401)
       }
       if (!retryRes.ok) {
-        throw new Error(`Request failed with status ${retryRes.status}`)
+        throw new ApiRequestError(`Request failed with status ${retryRes.status}`, retryRes.status)
       }
       return retryRes.json() as Promise<T>
     }
 
     if (outcome === 'unauthenticated') {
       await endSession()
-      throw new Error('Session expired')
+      throw new ApiRequestError('Session expired', 401)
     }
 
-    throw new Error('We could not reach the server. Your session is still active, so try again.')
+    throw new ApiRequestError(
+      'We could not reach the server. Your session is still active, so try again.',
+      response.status
+    )
   }
 
   if (!response.ok) {

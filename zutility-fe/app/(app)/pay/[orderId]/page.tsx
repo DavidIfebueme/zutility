@@ -152,6 +152,7 @@ function OrderPageContent() {
   const requestedOrder = React.useRef(false)
   const [expiredForOrder, setExpiredForOrder] = React.useState<string | null>(null)
   const [recoveryError, setRecoveryError] = React.useState(false)
+  const [recoveryDenied, setRecoveryDenied] = React.useState(false)
   const [notFound, setNotFound] = React.useState(false)
   const [recoveryAttempt, setRecoveryAttempt] = React.useState(0)
 
@@ -160,7 +161,12 @@ function OrderPageContent() {
   const refreshSnapshot = React.useCallback(() => {
     if (!orderId) return
     apiGet<OrderStatusResponse>(`/api/v1/orders/${orderId}`)
-      .then((next) => setOrderSnapshot(next))
+      .then((next) => {
+        setOrderSnapshot(next)
+        if (next.status === "awaiting_payment") {
+          setExpiredForOrder((current) => (current === orderId ? null : current))
+        }
+      })
       .catch(() => {})
   }, [orderId])
 
@@ -181,6 +187,7 @@ function OrderPageContent() {
 
     requestedOrder.current = true
     setRecoveryError(false)
+    setRecoveryDenied(false)
     setNotFound(false)
     apiGet<OrderStatusResponse>(`/api/v1/orders/${orderId}`)
       .then((status) => {
@@ -192,6 +199,8 @@ function OrderPageContent() {
         requestedOrder.current = false
         if (error instanceof ApiRequestError && error.status === 404) {
           setNotFound(true)
+        } else if (error instanceof ApiRequestError && error.status === 403) {
+          setRecoveryDenied(true)
         } else {
           setRecoveryError(true)
         }
@@ -223,8 +232,8 @@ function OrderPageContent() {
   const baseStatus: OrderStatus = latestEvent
     ? streamStatus
     : currentSnapshot?.status ?? streamStatus
-  const status: OrderStatus =
-    baseStatus === "awaiting_payment" && expiredLocally ? "expired" : baseStatus
+  const status: OrderStatus = baseStatus
+  const expiryChecking = expiredLocally && status === "awaiting_payment"
   const confirmations = latestEvent
     ? streamConfirmations
     : currentSnapshot?.confirmations ?? streamConfirmations
@@ -237,11 +246,12 @@ function OrderPageContent() {
   }, [latestEvent, order, refreshSnapshot])
 
   React.useEffect(() => {
-    if (!order || isConnected) return
+    if (!order) return
+    if (isConnected && !expiryChecking) return
     if (isClosedStatus(status)) return
     const timer = window.setInterval(refreshSnapshot, 8000)
     return () => window.clearInterval(timer)
-  }, [order, isConnected, status, refreshSnapshot])
+  }, [order, isConnected, expiryChecking, status, refreshSnapshot])
 
   if (!order) {
     if (notFound) {
@@ -252,6 +262,21 @@ function OrderPageContent() {
           <p className="mt-2 max-w-sm text-[13px] text-muted">
             This order does not exist, or your account does not have access to it. Open it from
             your order history.
+          </p>
+          <Button className="mt-6" onClick={() => router.push("/dashboard")}>
+            Back to overview
+          </Button>
+        </div>
+      )
+    }
+    if (recoveryDenied) {
+      return (
+        <div className="flex flex-col items-center py-24 text-center">
+          <AlertTriangle className="h-6 w-6 text-rust" strokeWidth={1.6} />
+          <h2 className="mt-4 text-2xl text-ink">Order not available</h2>
+          <p className="mt-2 max-w-sm text-[13px] text-muted">
+            This order belongs to another account. Sign in to the account that created it, or open
+            it from your order history.
           </p>
           <Button className="mt-6" onClick={() => router.push("/dashboard")}>
             Back to overview
@@ -361,11 +386,9 @@ function OrderPageContent() {
     )
 
   const handleExpire = () => {
+    if (status !== "awaiting_payment") return
     setExpiredForOrder(orderId)
     refreshSnapshot()
-    if (status === "awaiting_payment") {
-      toast.error("The order expired")
-    }
   }
 
   const shareGift = async () => {
@@ -493,7 +516,21 @@ function OrderPageContent() {
           </div>
         )}
 
-        {status === "awaiting_payment" && (
+        {expiryChecking && (
+          <div className="flex flex-col items-start gap-3 p-6" role="status" aria-live="polite">
+            <Loader2 className="h-5 w-5 animate-spin text-gold-deep" />
+            <p className="text-lg text-ink">Checking the payment window</p>
+            <p className="max-w-lg text-[13px] leading-relaxed text-ink-2">
+              The countdown ended. We are checking the server for any payment before closing this
+              order.
+            </p>
+            <Button variant="secondary" size="sm" onClick={refreshSnapshot}>
+              Check now
+            </Button>
+          </div>
+        )}
+
+        {status === "awaiting_payment" && !expiryChecking && (
           <div className="grid gap-6 p-5 md:grid-cols-[200px_1fr] md:gap-8">
             <div className="flex flex-col items-center">
               <div className="rounded-md border border-line bg-paper p-3">

@@ -27,6 +27,7 @@ export interface CreateOrderRequest {
   masked_ref?: string
   masked_name?: string
   attestation?: string
+  idempotency_key?: string
 }
 
 export interface DispatchKey {
@@ -181,6 +182,7 @@ export interface CreateGiftRequest {
   fallback_service_ref?: string
   claim_window_hours: number
   hide_sender_name?: boolean
+  idempotency_key?: string
 }
 
 export interface CreateGiftResponse {

@@ -15,6 +15,7 @@ use chrono::{Duration, Utc};
 use rand::{RngExt, distr::Alphanumeric};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use tokio::sync::RwLock;
 use uuid::Uuid;
@@ -237,17 +238,32 @@ pub async fn create_order(
     Json(mut payload): Json<CreateOrderRequest>,
 ) -> Result<Json<CreateOrderResponse>, ApiError> {
     let idempotency_key = normalize_idempotency_key(payload.idempotency_key.as_deref())?;
+    let idempotency_hash = match idempotency_key.as_deref() {
+        Some(_) => Some(create_order_fingerprint(&state, &payload).await?),
+        None => None,
+    };
     if let Some(key) = idempotency_key.as_deref()
         && let Some(existing) =
             db::find_order_by_idempotency_key(&state.pool, auth_user.user_id, key)
                 .await
                 .map_err(internal_err)?
     {
-        return Ok(Json(order_create_response(&existing)));
+        verify_idempotency_request_hash(
+            &existing,
+            idempotency_hash.as_deref().unwrap_or_default(),
+        )?;
+        return Ok(Json(order_create_response(&existing.order)));
     }
 
     if payload.intent_id.is_some() {
-        return create_sealed_order(state, auth_user, payload, idempotency_key.as_deref()).await;
+        return create_sealed_order(
+            state,
+            auth_user,
+            payload,
+            idempotency_key.as_deref(),
+            idempotency_hash.as_deref(),
+        )
+        .await;
     }
     validate_create_order_payload(&payload)?;
 
@@ -270,7 +286,7 @@ pub async fn create_order(
     )
     .map_err(|error| ApiError::bad_request(error.to_string()))?;
 
-    enforce_service_ref_velocity(&state, &payload).await?;
+    let velocity_at = enforce_service_ref_velocity(&state, &payload).await?;
 
     let order_id = Uuid::new_v4();
     let mut service_ref_secret: Option<Vec<u8>> = None;
@@ -343,7 +359,6 @@ pub async fn create_order(
     )
     .await?;
 
-    state.observability.metrics().increment_order_creations();
     let access_token_hash =
         auth::hash_order_token(&state.order_token_hmac_secret, &generate_token(48))
             .map_err(internal_err)?;
@@ -418,22 +433,26 @@ pub async fn create_order(
     db::set_order_user_id_tx(&mut tx, order_id, auth_user.user_id)
         .await
         .map_err(internal_err)?;
-    if let Some(key) = idempotency_key.as_deref()
-        && let Err(error) = db::set_order_idempotency_key_tx(&mut tx, order_id, key).await
-    {
-        if is_idempotency_conflict(&error) {
-            drop(tx);
-            if let Some(existing) =
-                db::find_order_by_idempotency_key(&state.pool, auth_user.user_id, key)
-                    .await
-                    .map_err(internal_err)?
-            {
-                return Ok(Json(order_create_response(&existing)));
+    if let Some(key) = idempotency_key.as_deref() {
+        let hash = idempotency_hash.as_deref().unwrap_or_default();
+        if let Err(error) = db::set_order_idempotency_key_tx(&mut tx, order_id, key, hash).await {
+            if is_idempotency_conflict(&error) {
+                drop(tx);
+                release_service_ref_velocity(&state, &payload, velocity_at).await;
+                if let Some(existing) =
+                    db::find_order_by_idempotency_key(&state.pool, auth_user.user_id, key)
+                        .await
+                        .map_err(internal_err)?
+                {
+                    verify_idempotency_request_hash(&existing, hash)?;
+                    return Ok(Json(order_create_response(&existing.order)));
+                }
             }
+            return Err(internal_err(error));
         }
-        return Err(internal_err(error));
     }
     tx.commit().await.map_err(internal_err)?;
+    state.observability.metrics().increment_order_creations();
 
     Ok(Json(CreateOrderResponse {
         order_id,
@@ -702,6 +721,7 @@ async fn create_sealed_order(
     auth_user: crate::http::mw::AuthenticatedUser,
     payload: CreateOrderRequest,
     idempotency_key: Option<&str>,
+    idempotency_hash: Option<&str>,
 ) -> Result<Json<CreateOrderResponse>, ApiError> {
     if !payload.service_ref.trim().is_empty() || !payload.inputs.is_empty() {
         return Err(ApiError::bad_request(
@@ -900,20 +920,22 @@ async fn create_sealed_order(
     db::set_order_user_id_tx(&mut tx, order_id, auth_user.user_id)
         .await
         .map_err(internal_err)?;
-    if let Some(key) = idempotency_key
-        && let Err(error) = db::set_order_idempotency_key_tx(&mut tx, order_id, key).await
-    {
-        if is_idempotency_conflict(&error) {
-            drop(tx);
-            if let Some(existing) =
-                db::find_order_by_idempotency_key(&state.pool, auth_user.user_id, key)
-                    .await
-                    .map_err(internal_err)?
-            {
-                return Ok(Json(order_create_response(&existing)));
+    if let Some(key) = idempotency_key {
+        let hash = idempotency_hash.unwrap_or_default();
+        if let Err(error) = db::set_order_idempotency_key_tx(&mut tx, order_id, key, hash).await {
+            if is_idempotency_conflict(&error) {
+                drop(tx);
+                if let Some(existing) =
+                    db::find_order_by_idempotency_key(&state.pool, auth_user.user_id, key)
+                        .await
+                        .map_err(internal_err)?
+                {
+                    verify_idempotency_request_hash(&existing, hash)?;
+                    return Ok(Json(order_create_response(&existing.order)));
+                }
             }
+            return Err(internal_err(error));
         }
-        return Err(internal_err(error));
     }
     tx.commit().await.map_err(internal_err)?;
 
@@ -1249,7 +1271,7 @@ fn velocity_key(utility_type: &str, utility_slug: &str, service_ref: &str) -> St
 async fn enforce_service_ref_velocity(
     state: &HttpState,
     payload: &CreateOrderRequest,
-) -> Result<(), ApiError> {
+) -> Result<chrono::DateTime<Utc>, ApiError> {
     let now = Utc::now();
     let (window_minutes, max_requests) = match payload.utility_type.as_str() {
         "airtime" | "data" => (10_i64, 8_usize),
@@ -1280,7 +1302,27 @@ async fn enforce_service_ref_velocity(
     }
 
     entries.push(now);
-    Ok(())
+    Ok(now)
+}
+
+async fn release_service_ref_velocity(
+    state: &HttpState,
+    payload: &CreateOrderRequest,
+    recorded_at: chrono::DateTime<Utc>,
+) {
+    let key = velocity_key(
+        &payload.utility_type,
+        &payload.utility_slug,
+        &payload.service_ref,
+    );
+    let mut tracker = state.service_ref_velocity.write().await;
+    if let Some(entries) = tracker.get_mut(&key)
+        && let Some(index) = entries
+            .iter()
+            .rposition(|timestamp| *timestamp == recorded_at)
+    {
+        entries.remove(index);
+    }
 }
 
 async fn enforce_validate_velocity(state: &HttpState, user_id: Uuid) -> Result<(), ApiError> {
@@ -1934,7 +1976,7 @@ fn is_rrr(reference: &str) -> bool {
     reference.len() == 12 && reference.chars().all(|c| c.is_ascii_digit())
 }
 
-fn normalize_idempotency_key(key: Option<&str>) -> Result<Option<String>, ApiError> {
+pub(crate) fn normalize_idempotency_key(key: Option<&str>) -> Result<Option<String>, ApiError> {
     match key.map(str::trim) {
         None | Some("") => Ok(None),
         Some(key)
@@ -1949,7 +1991,80 @@ fn normalize_idempotency_key(key: Option<&str>) -> Result<Option<String>, ApiErr
     }
 }
 
-fn order_create_response(order: &OrderRow) -> CreateOrderResponse {
+pub(crate) fn idempotency_request_hash(
+    scope: &str,
+    value: &serde_json::Value,
+) -> Result<String, ApiError> {
+    let serialized = serde_json::to_vec(value).map_err(internal_err)?;
+    let mut hasher = Sha256::new();
+    hasher.update(scope.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(serialized);
+    Ok(hex::encode(hasher.finalize()))
+}
+
+async fn create_order_fingerprint(
+    state: &HttpState,
+    payload: &CreateOrderRequest,
+) -> Result<String, ApiError> {
+    if let Some(intent_id) = payload.intent_id
+        && let Some(intent) = db::find_order_intent(&state.pool, intent_id)
+            .await
+            .map_err(internal_err)?
+    {
+        return idempotency_request_hash(
+            "order",
+            &serde_json::json!({
+                "sealed": true,
+                "intent_product_id": intent.product_id,
+                "intent_country_iso2": intent.country_iso2,
+                "intent_variation_code": intent.variation_code,
+                "intent_meter_type": intent.meter_type,
+                "intent_amount_minor": intent.amount_minor,
+                "intent_currency": intent.currency,
+                "zec_address_type": payload.zec_address_type,
+                "masked_ref": payload.masked_ref,
+                "masked_name": payload.masked_name,
+            }),
+        );
+    }
+
+    idempotency_request_hash(
+        "order",
+        &serde_json::json!({
+            "utility_type": payload.utility_type.trim(),
+            "utility_slug": payload.utility_slug.trim(),
+            "service_ref": payload.service_ref.trim(),
+            "amount_ngn": payload.amount_ngn,
+            "zec_address_type": payload.zec_address_type,
+            "variation_code": payload.variation_code,
+            "meter_type": payload.meter_type,
+            "country_iso2": payload.country_iso2,
+            "product_id": payload.product_id,
+            "settlement": payload.settlement.as_ref().map(|settlement| serde_json::json!({
+                "currency": settlement.currency,
+                "amount": settlement.amount,
+            })),
+            "inputs": &payload.inputs,
+            "masked_ref": payload.masked_ref,
+            "masked_name": payload.masked_name,
+        }),
+    )
+}
+
+pub(crate) fn verify_idempotency_request_hash(
+    existing: &db::IdempotentOrder,
+    expected: &str,
+) -> Result<(), ApiError> {
+    if existing.request_hash.as_deref() != Some(expected) {
+        return Err(ApiError::conflict(
+            "idempotency_key was already used with a different request",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn order_create_response(order: &OrderRow) -> CreateOrderResponse {
     CreateOrderResponse {
         order_id: order.id,
         deposit_address: order.deposit_address.clone(),
@@ -1967,7 +2082,7 @@ fn order_create_response(order: &OrderRow) -> CreateOrderResponse {
     }
 }
 
-fn is_idempotency_conflict(error: &anyhow::Error) -> bool {
+pub(crate) fn is_idempotency_conflict(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<sqlx::Error>()
         .and_then(|error| match error {

@@ -230,6 +230,7 @@ async fn a_sealed_order_never_stores_the_identifier_in_plaintext() {
         .expect("attestation")
         .to_owned();
 
+    let idempotency_key = Uuid::new_v4().to_string();
     let create_body = json!({
         "intent_id": intent_id,
         "kid": kid,
@@ -240,6 +241,7 @@ async fn a_sealed_order_never_stores_the_identifier_in_plaintext() {
         "masked_name": masked_name,
         "attestation": attestation,
         "zec_address_type": "shielded",
+        "idempotency_key": idempotency_key,
     });
 
     let (status, order) = post_json(&app, "/api/v1/orders/create", create_body.clone()).await;
@@ -249,6 +251,14 @@ async fn a_sealed_order_never_stores_the_identifier_in_plaintext() {
         .expect("order id")
         .parse::<Uuid>()
         .expect("order uuid");
+
+    let (status, replay) = post_json(&app, "/api/v1/orders/create", create_body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "replay response: {replay}");
+    assert_eq!(
+        replay["order_id"].as_str(),
+        Some(order_id.to_string().as_str()),
+        "idempotent sealed replay returned a different order"
+    );
 
     let (service_ref, sealed, masked, dump): (
         Option<String>,
@@ -273,7 +283,12 @@ async fn a_sealed_order_never_stores_the_identifier_in_plaintext() {
         "the order dump contains the plaintext identifier"
     );
 
-    let (status, _) = post_json(&app, "/api/v1/orders/create", create_body).await;
+    let mut consumed_body = create_body;
+    consumed_body
+        .as_object_mut()
+        .expect("object")
+        .remove("idempotency_key");
+    let (status, _) = post_json(&app, "/api/v1/orders/create", consumed_body).await;
     assert_eq!(status, StatusCode::CONFLICT, "intent was reusable");
 
     let (status, _) = post_json(
