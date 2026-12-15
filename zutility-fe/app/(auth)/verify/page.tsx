@@ -11,15 +11,9 @@ import { AuthShell } from "@/components/auth/auth-shell"
 import { useAuthStore } from "@/store/auth"
 import { apiGet, apiPost, apiPostRaw } from "@/lib/api"
 import { focusField } from "@/lib/focus"
+import { safeNextPath } from "@/lib/redirect"
 import { isValidEmail } from "@/lib/validation"
 import { toast } from "sonner"
-
-function safeDestination(value: string | null): string {
-  if (!value || !value.startsWith("/") || value.startsWith("//") || value.startsWith("/\\")) {
-    return "/dashboard"
-  }
-  return value
-}
 
 function VerifyContent() {
   const router = useRouter()
@@ -32,6 +26,7 @@ function VerifyContent() {
   const [emailInput, setEmailInput] = React.useState("")
   const [emailError, setEmailError] = React.useState<string | undefined>()
   const email = queryEmail || emailFallback
+  const emailValid = email.length > 0 && isValidEmail(email)
   const [cooldown, setCooldown] = React.useState(60)
   const [isResending, setIsResending] = React.useState(false)
   const [isVerifying, setIsVerifying] = React.useState(Boolean(tokenParam))
@@ -52,7 +47,7 @@ function VerifyContent() {
           setUser(result)
           setVerified(true)
           toast.success("Email verified")
-          setTimeout(() => router.push(safeDestination(nextParam)), 1500)
+          setTimeout(() => router.push(safeNextPath(nextParam, "/dashboard")), 1500)
         } else {
           toast.error("This link is invalid or has expired")
         }
@@ -62,7 +57,7 @@ function VerifyContent() {
   }, [tokenParam, nextParam, router, setUser])
 
   React.useEffect(() => {
-    if (!email || tokenParam) return
+    if (!emailValid || tokenParam) return
     let active = true
     const poll = setInterval(async () => {
       const result = await apiGet<{ email_verified: boolean }>("/api/v1/auth/me").catch(() => null)
@@ -70,14 +65,14 @@ function VerifyContent() {
         clearInterval(poll)
         setVerified(true)
         toast.success("Email verified")
-        setTimeout(() => router.push(safeDestination(nextParam)), 1500)
+        setTimeout(() => router.push(safeNextPath(nextParam, "/dashboard")), 1500)
       }
     }, 5000)
     return () => {
       active = false
       clearInterval(poll)
     }
-  }, [email, tokenParam, nextParam, router])
+  }, [emailValid, tokenParam, nextParam, router])
 
   const sendResend = async (target: string) => {
     if (cooldown > 0) return
@@ -101,18 +96,18 @@ function VerifyContent() {
 
   const handleResend = async (event: React.FormEvent) => {
     event.preventDefault()
-    const target = (queryEmail || emailFallback || emailInput).trim()
+    const target = (emailValid ? email : emailInput).trim()
     if (!isValidEmail(target)) {
       setEmailError("Enter a valid email address")
       focusField("verify-email")
       return
     }
-    if (!email) setEmailFallback(target)
+    if (!emailValid) setEmailFallback(target)
     await sendResend(target)
   }
 
   const loginHref = nextParam
-    ? `/login?next=${encodeURIComponent(safeDestination(nextParam))}`
+    ? `/login?next=${encodeURIComponent(safeNextPath(nextParam, "/dashboard"))}`
     : "/login"
 
   return (
@@ -121,7 +116,7 @@ function VerifyContent() {
       subtitle={
         verified
           ? "Opening your dashboard."
-          : email
+          : emailValid
             ? `We sent a verification link to ${email}. Open it to finish setting up the account.`
             : "Open the verification link we sent, or enter the email on the account to send it again."
       }
@@ -143,7 +138,7 @@ function VerifyContent() {
         </p>
       </div>
 
-      {!verified && !email && !tokenParam && (
+      {!verified && !emailValid && !tokenParam && (
         <form onSubmit={handleResend} className="mt-5 space-y-4 border-t border-line pt-5" noValidate>
           <div className="space-y-1.5">
             <label htmlFor="verify-email" className="block text-[13px] font-medium text-ink">
@@ -168,7 +163,7 @@ function VerifyContent() {
         </form>
       )}
 
-      {!verified && email && (
+      {!verified && emailValid && (
         <div className="mt-5 border-t border-line pt-5">
           <p className="text-[13px] text-muted">Nothing arrived?</p>
           <Button

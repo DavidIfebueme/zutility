@@ -39,13 +39,16 @@ export function useFocusTrap(
       }
       const firstItem = items[0]
       const lastItem = items[items.length - 1]
-      if (
-        event.shiftKey &&
-        (document.activeElement === firstItem || document.activeElement === container)
-      ) {
+      const active = document.activeElement
+      if (!active || !container.contains(active)) {
+        event.preventDefault()
+        ;(event.shiftKey ? lastItem : firstItem).focus()
+        return
+      }
+      if (event.shiftKey && (active === firstItem || active === container)) {
         event.preventDefault()
         lastItem.focus()
-      } else if (!event.shiftKey && document.activeElement === lastItem) {
+      } else if (!event.shiftKey && active === lastItem) {
         event.preventDefault()
         firstItem.focus()
       }
@@ -54,7 +57,14 @@ export function useFocusTrap(
     document.addEventListener("keydown", handleKeyDown)
     return () => {
       document.removeEventListener("keydown", handleKeyDown)
-      if (previous && document.contains(previous)) previous.focus()
+      const active = document.activeElement
+      if (
+        previous &&
+        document.contains(previous) &&
+        (!active || active === document.body || container.contains(active))
+      ) {
+        previous.focus()
+      }
     }
   }, [open, containerRef, onClose])
 }

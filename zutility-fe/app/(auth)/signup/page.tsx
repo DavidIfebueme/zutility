@@ -10,6 +10,7 @@ import { apiPostRaw } from "@/lib/api"
 import { detectCurrency, readCurrencyCookie } from "@/lib/currency"
 import { useShake } from "@/lib/hooks/useShake"
 import { focusField } from "@/lib/focus"
+import { safeNextPath } from "@/lib/redirect"
 import { isValidEmail } from "@/lib/validation"
 import { toast } from "sonner"
 
@@ -73,14 +74,8 @@ export default function SignupPage() {
         toast.success("Account created. Check your email for the code.")
         const params = new URLSearchParams({ email: email.trim() })
         const snapshot = new URLSearchParams(window.location.search).get("next")
-        if (
-          snapshot &&
-          snapshot.startsWith("/") &&
-          !snapshot.startsWith("//") &&
-          !snapshot.startsWith("/\\")
-        ) {
-          params.set("next", snapshot)
-        }
+        const next = safeNextPath(snapshot, "")
+        if (next) params.set("next", next)
         router.push(`/verify?${params.toString()}`)
       } else {
         const result = await res.json().catch(() => ({ error: "Registration failed" }))

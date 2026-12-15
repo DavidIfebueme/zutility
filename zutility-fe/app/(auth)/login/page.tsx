@@ -12,6 +12,7 @@ import { apiPostRaw, getApiBaseUrl, markSessionFresh } from "@/lib/api"
 import { persistDisplayCurrency } from "@/lib/currency"
 import { useShake } from "@/lib/hooks/useShake"
 import { focusField } from "@/lib/focus"
+import { safeNextPath } from "@/lib/redirect"
 import { isValidEmail } from "@/lib/validation"
 import { toast } from "sonner"
 
@@ -32,9 +33,8 @@ export default function LoginPage() {
 
   React.useEffect(() => {
     const next = new URLSearchParams(window.location.search).get("next")
-    if (!next || !next.startsWith("/") || next.startsWith("//") || next.startsWith("/\\")) {
-      return
-    }
+    const destination = safeNextPath(next, "")
+    if (!destination) return
 
     let active = true
     const restore = async () => {
@@ -56,7 +56,7 @@ export default function LoginPage() {
         if (!active) return
         setUser(account)
         if (account.preferred_currency) persistDisplayCurrency(account.preferred_currency)
-        router.replace(next)
+        router.replace(destination)
       } catch {}
     }
 
@@ -95,11 +95,7 @@ export default function LoginPage() {
         markSessionFresh()
         toast.success("Signed in")
         const next = new URLSearchParams(window.location.search).get("next")
-        const destination =
-          next && next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\")
-            ? next
-            : "/dashboard"
-        router.replace(destination)
+        router.replace(safeNextPath(next, "/dashboard"))
       } else if (res.status === 403) {
         const result = await res.json()
         if (result.error === "email_not_verified") {

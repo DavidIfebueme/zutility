@@ -103,7 +103,6 @@ export interface OrderStatusResponse {
   delivery_token: string | null
   failure_code: string | null
   failure_message: string | null
-  flag_reason: string | null
   txid: string | null
   receipt_url: string | null
   settlement: SettlementCurrency | null

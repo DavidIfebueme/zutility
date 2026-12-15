@@ -129,6 +129,7 @@ export function GiftClaim({
       return
     }
     setConfirming(true)
+    focusField("confirm-gift-claim")
   }
 
   const submitClaim = async () => {
@@ -260,6 +261,7 @@ export function GiftClaim({
                   </p>
                   <div className="flex flex-col gap-2">
                     <Button
+                      id="confirm-gift-claim"
                       type="button"
                       className="w-full"
                       size="lg"
@@ -273,7 +275,10 @@ export function GiftClaim({
                       variant="secondary"
                       className="w-full"
                       disabled={claiming}
-                      onClick={() => setConfirming(false)}
+                      onClick={() => {
+                        setConfirming(false)
+                        focusField("serviceRef")
+                      }}
                     >
                       Edit account
                     </Button>
