@@ -130,6 +130,16 @@ function refreshSession(): Promise<RefreshOutcome> {
   return refreshInFlight
 }
 
+export class ApiRequestError extends Error {
+  status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = "ApiRequestError"
+    this.status = status
+  }
+}
+
 export function getApiBaseUrl(): string {
   return apiBase
 }
@@ -185,20 +195,23 @@ async function handleResponse<T>(response: Response, originalRequest: () => Prom
       const retryRes = await originalRequest()
       if (retryRes.status === 401) {
         await endSession()
-        throw new Error('Session expired')
+        throw new ApiRequestError('Session expired', 401)
       }
       if (!retryRes.ok) {
-        throw new Error(`Request failed with status ${retryRes.status}`)
+        throw new ApiRequestError(`Request failed with status ${retryRes.status}`, retryRes.status)
       }
       return retryRes.json() as Promise<T>
     }
 
     if (outcome === 'unauthenticated') {
       await endSession()
-      throw new Error('Session expired')
+      throw new ApiRequestError('Session expired', 401)
     }
 
-    throw new Error('We could not reach the server. Your session is still active, so try again.')
+    throw new ApiRequestError(
+      'We could not reach the server. Your session is still active, so try again.',
+      response.status
+    )
   }
 
   if (!response.ok) {
@@ -209,7 +222,7 @@ async function handleResponse<T>(response: Response, originalRequest: () => Prom
     } catch {
       message = `Request failed with status ${response.status}`
     }
-    throw new Error(message)
+    throw new ApiRequestError(message, response.status)
   }
 
   if (response.status === 204 || response.status === 205) {

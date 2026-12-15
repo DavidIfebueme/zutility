@@ -4,8 +4,9 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tower::util::ServiceExt;
+use uuid::Uuid;
 use zutility_be::http;
 
 mod support;
@@ -378,4 +379,173 @@ async fn ops_endpoints_respond() {
         .expect("build request");
     let alerts_res = app.oneshot(alerts).await.expect("response");
     assert_eq!(alerts_res.status(), StatusCode::OK);
+}
+
+async fn post_json(app: &axum::Router, uri: &str, body: Value) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("build request");
+    let response = app.clone().oneshot(request).await.expect("response");
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("read body");
+    let parsed = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, parsed)
+}
+
+fn unique_phone() -> String {
+    format!("080{:08}", Uuid::new_v4().as_u128() % 100_000_000)
+}
+
+fn airtime_body(phone: &str, key: &str) -> Value {
+    json!({
+        "utility_type": "airtime",
+        "utility_slug": "mtn",
+        "service_ref": phone,
+        "settlement": {"currency": "NGN", "amount": "5000"},
+        "zec_address_type": "shielded",
+        "idempotency_key": key,
+    })
+}
+
+fn gift_body(key: &str) -> Value {
+    json!({
+        "utility_type": "airtime",
+        "utility_slug": "mtn",
+        "amount_ngn": 1000,
+        "zec_address_type": "shielded",
+        "claim_window_hours": 24,
+        "idempotency_key": key,
+    })
+}
+
+#[tokio::test]
+async fn create_order_idempotency_key_returns_the_same_order() {
+    let Some(app) = support::authed_router().await else {
+        return;
+    };
+
+    let phone = unique_phone();
+    let other_phone = unique_phone();
+    let key = Uuid::new_v4().to_string();
+    let other_key = Uuid::new_v4().to_string();
+
+    let (status, first) =
+        post_json(&app, "/api/v1/orders/create", airtime_body(&phone, &key)).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let first_id = first
+        .get("order_id")
+        .and_then(Value::as_str)
+        .expect("first order id")
+        .to_owned();
+
+    let (status, replay) =
+        post_json(&app, "/api/v1/orders/create", airtime_body(&phone, &key)).await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(
+        replay.get("order_id").and_then(Value::as_str),
+        Some(first_id.as_str())
+    );
+    assert_eq!(replay.get("deposit_address"), first.get("deposit_address"));
+
+    let (status, other) = post_json(
+        &app,
+        "/api/v1/orders/create",
+        airtime_body(&other_phone, &other_key),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    assert_ne!(
+        other.get("order_id").and_then(Value::as_str),
+        Some(first_id.as_str())
+    );
+
+    let (status, mismatch) = post_json(
+        &app,
+        "/api/v1/orders/create",
+        airtime_body(&other_phone, &key),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{mismatch}");
+
+    let (status, invalid) = post_json(
+        &app,
+        "/api/v1/orders/create",
+        airtime_body(&phone, "bad key!"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}");
+}
+
+#[tokio::test]
+async fn concurrent_order_create_with_the_same_key_returns_one_order() {
+    let Some(app) = support::authed_router().await else {
+        return;
+    };
+
+    let phone = unique_phone();
+    let key = Uuid::new_v4().to_string();
+    let body = airtime_body(&phone, &key);
+    let left = app.clone();
+    let right = app.clone();
+    let ((left_status, left_body), (right_status, right_body)) = tokio::join!(
+        post_json(&left, "/api/v1/orders/create", body.clone()),
+        post_json(&right, "/api/v1/orders/create", body),
+    );
+
+    assert_eq!(left_status, StatusCode::OK, "{left_body}");
+    assert_eq!(right_status, StatusCode::OK, "{right_body}");
+    assert_eq!(
+        left_body.get("order_id").and_then(Value::as_str),
+        right_body.get("order_id").and_then(Value::as_str)
+    );
+}
+
+#[tokio::test]
+async fn create_gift_idempotency_key_returns_the_same_gift() {
+    let Some(app) = support::authed_router().await else {
+        return;
+    };
+
+    let key = Uuid::new_v4().to_string();
+    let (status, first) = post_json(&app, "/api/v1/gifts", gift_body(&key)).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let gift_id = first
+        .get("gift_id")
+        .and_then(Value::as_str)
+        .expect("gift id");
+    let gift_code = first
+        .get("gift_code")
+        .and_then(Value::as_str)
+        .expect("gift code");
+    let order_id = first
+        .pointer("/order/order_id")
+        .and_then(Value::as_str)
+        .expect("order id");
+
+    let (status, replay) = post_json(&app, "/api/v1/gifts", gift_body(&key)).await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(replay.get("gift_id").and_then(Value::as_str), Some(gift_id));
+    assert_eq!(
+        replay.get("gift_code").and_then(Value::as_str),
+        Some(gift_code)
+    );
+    assert_eq!(
+        replay.pointer("/order/order_id").and_then(Value::as_str),
+        Some(order_id)
+    );
+
+    let mut changed = gift_body(&key);
+    changed["amount_ngn"] = json!(2000);
+    let (status, mismatch) = post_json(&app, "/api/v1/gifts", changed).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{mismatch}");
+
+    let mut invalid = gift_body("bad key!");
+    invalid["amount_ngn"] = json!(1500);
+    let (status, invalid) = post_json(&app, "/api/v1/gifts", invalid).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}");
 }

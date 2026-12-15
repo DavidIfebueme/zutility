@@ -99,6 +99,8 @@ pub struct CreateOrderRequest {
     pub masked_ref: Option<String>,
     pub masked_name: Option<String>,
     pub attestation: Option<String>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
 }
 
 fn default_address_type() -> String {
@@ -432,6 +434,8 @@ pub struct CreateGiftRequest {
     pub fallback_service_ref: Option<String>,
     pub claim_window_hours: i64,
     pub hide_sender_name: Option<bool>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
