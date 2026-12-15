@@ -97,6 +97,18 @@ impl EmailClient {
         self.send(to, subject, &html).await
     }
 
+    pub async fn send_order_email(&self, to: &str, subject: &str, body: &str) -> Result<()> {
+        let html = format!(
+            r#"<html><body style="font-family:system-ui,sans-serif;max-width:640px;margin:0 auto;padding:24px;background:#0a0a0a;color:#fafafa">
+  <div style="border:1px solid #262626;border-radius:12px;padding:32px;background:#141414">
+    <h1 style="font-size:20px;margin:0 0 16px;color:#f4b731">zutility order update</h1>
+    <pre style="color:#d4d4d4;font-size:13px;line-height:1.6;white-space:pre-wrap;margin:0">{}"#,
+            escape_html(body)
+        );
+        let html = format!("{html}</pre></div></body></html>");
+        self.send(to, subject, &html).await
+    }
+
     pub async fn send_support_email(
         &self,
         from_email: &str,

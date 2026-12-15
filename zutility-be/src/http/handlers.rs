@@ -2163,6 +2163,7 @@ pub async fn webhook_inlomax(
                             },
                         )
                         .await;
+                    notify_webhook_terminal(&state, order_id, true).await;
                 }
                 Ok(false) => {
                     tracing::warn!(order_id = %order_id, "completion matched no dispatching order");
@@ -2183,6 +2184,7 @@ pub async fn webhook_inlomax(
                         },
                     )
                     .await;
+                notify_webhook_terminal(&state, order_id, false).await;
             }
             Ok(false) => {
                 tracing::warn!(order_id = %order_id, "failure matched no dispatching order");
@@ -2263,6 +2265,7 @@ pub async fn webhook_vtpass(
                             },
                         )
                         .await;
+                    notify_webhook_terminal(&state, order_id, true).await;
                 }
                 Ok(false) => {
                     tracing::warn!(order_id = %order_id, "completion matched no dispatching order");
@@ -2283,6 +2286,7 @@ pub async fn webhook_vtpass(
                         },
                     )
                     .await;
+                notify_webhook_terminal(&state, order_id, false).await;
             }
             Ok(false) => {
                 tracing::warn!(order_id = %order_id, "failure matched no dispatching order");
@@ -2502,9 +2506,54 @@ pub async fn webhook_dtone(
         if let Some(event) = event {
             let _ = state.ws_hub.broadcast_event(order.id, &event).await;
         }
+
+        if outcome == db::WebhookTransitionOutcome::Applied {
+            match transaction.status {
+                ProviderTxnStatus::Delivered => {
+                    notify_webhook_terminal(&state, order.id, true).await
+                }
+                ProviderTxnStatus::Failed => notify_webhook_terminal(&state, order.id, false).await,
+                _ => {}
+            }
+        }
     }
 
     Ok(StatusCode::OK)
+}
+
+async fn notify_webhook_terminal(state: &HttpState, order_id: Uuid, completed: bool) {
+    let Ok(Some(order)) = db::get_order_by_id(&state.pool, order_id).await else {
+        return;
+    };
+    let Some(user_id) = order.user_id else {
+        return;
+    };
+    let (notification_type, title, body) = if completed {
+        (
+            "order_completed",
+            "Order Completed",
+            format!("Your {} order was delivered.", order.utility_slug),
+        )
+    } else {
+        (
+            "order_failed",
+            "Order Failed",
+            format!("Your {} order failed at the provider.", order.utility_slug),
+        )
+    };
+    if let Err(error) = db::create_notification(
+        &state.pool,
+        user_id,
+        Some(order.id),
+        notification_type,
+        title,
+        &body,
+        serde_json::json!({ "utility_slug": order.utility_slug }),
+    )
+    .await
+    {
+        tracing::warn!(order_id = %order_id, error = %error, "failed to create webhook terminal notification");
+    }
 }
 
 fn callback_address_allowed(
