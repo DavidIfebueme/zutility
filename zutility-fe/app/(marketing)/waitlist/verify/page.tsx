@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input"
 import { AuthShell } from "@/components/auth/auth-shell"
 import { apiPost } from "@/lib/api"
 import { isValidEmail } from "@/lib/validation"
+import { focusField } from "@/lib/focus"
 
 interface VerifyResult {
   email: string
@@ -55,6 +56,7 @@ function WaitlistVerifyContent() {
     if (cooldown > 0) return
     if (!isValidEmail(email.trim())) {
       setEmailError("Invalid email address")
+      focusField("waitlist-email")
       return
     }
     setEmailError(undefined)
@@ -101,7 +103,7 @@ function WaitlistVerifyContent() {
             <MailCheck className="h-4 w-4" strokeWidth={1.6} />
           )}
         </span>
-        <p className="text-[13px] text-ink-2" aria-live="polite">
+        <p className="text-[13px] text-ink-2" role="status" aria-live="polite">
           {status}
         </p>
       </div>
@@ -147,6 +149,7 @@ function WaitlistVerifyContent() {
           </p>
           <form onSubmit={handleResend} className="mt-3 space-y-3" noValidate>
             <Input
+              id="waitlist-email"
               value={email}
               onChange={(event) => {
                 setEmail(event.target.value)

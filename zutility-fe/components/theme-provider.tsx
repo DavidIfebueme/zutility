@@ -92,7 +92,7 @@ export function ThemeToggle({ className }: { className?: string }) {
       type="button"
       onClick={() => setTheme(NEXT_THEME[theme])}
       className={cn(
-        "flex h-8 w-8 items-center justify-center rounded-md text-muted transition-colors duration-150 hover:bg-paper-3/60 hover:text-ink active:scale-95",
+        "flex h-11 w-11 items-center justify-center rounded-md text-muted transition-colors duration-150 hover:bg-paper-3/60 hover:text-ink active:scale-95",
         className
       )}
       aria-label={`Theme: ${theme}. Switch to ${NEXT_THEME[theme]}.`}
@@ -127,7 +127,7 @@ export function ThemePicker() {
             aria-checked={isActive}
             onClick={() => setTheme(option.value)}
             className={cn(
-              "flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[12px] transition-colors duration-150",
+              "flex min-h-11 items-center gap-1.5 rounded-md px-3 py-2 text-[12px] transition-colors duration-150",
               isActive ? "bg-paper-3 text-ink" : "text-muted hover:text-ink"
             )}
           >

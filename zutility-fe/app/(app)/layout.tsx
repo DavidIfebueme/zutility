@@ -26,6 +26,7 @@ import { RateTicker } from "@/components/ui/rate-ticker"
 import { WordmarkLink } from "@/components/ui/wordmark"
 import { ThemeToggle } from "@/components/theme-provider"
 import { AppToaster } from "@/components/ui/app-toaster"
+import { useFocusTrap } from "@/lib/hooks/useFocusTrap"
 
 const NAV_ITEMS = [
   { href: "/dashboard", label: "Overview", icon: Home },
@@ -64,7 +65,7 @@ function NavLink({
       href={href}
       onClick={onNavigate}
       className={cn(
-        "group/nav flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] transition-colors",
+        "group/nav flex min-h-11 items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] transition-colors",
         isActive
           ? "bg-selected text-ink shadow-[inset_0_0_0_1px_var(--color-line)]"
           : "text-ink-2 hover:bg-cream/60 hover:text-ink"
@@ -127,7 +128,7 @@ function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
             </div>
             <button
               onClick={logout}
-              className="flex h-8 w-8 items-center justify-center rounded-md text-muted transition-colors hover:bg-cream hover:text-rust"
+              className="flex h-11 w-11 items-center justify-center rounded-md text-muted transition-colors hover:bg-cream hover:text-rust"
               aria-label="Sign out"
             >
               <LogOut className="h-4 w-4" strokeWidth={1.7} />
@@ -144,6 +145,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
   const { isAuthenticated, hasHydrated, setUser, setHasHydrated } = useAuthStore()
   const [menuOpen, setMenuOpen] = React.useState(false)
+  const menuRef = React.useRef<HTMLDivElement>(null)
+  const closeMenu = React.useCallback(() => setMenuOpen(false), [])
+  useFocusTrap(menuOpen, menuRef, closeMenu)
   const [sessionChecked, setSessionChecked] = React.useState(false)
   const [sessionError, setSessionError] = React.useState(false)
   const [sessionAttempt, setSessionAttempt] = React.useState(0)
@@ -252,8 +256,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           <div className="flex items-center gap-2">
             <button
               onClick={() => setMenuOpen(true)}
-              className="flex h-9 w-9 items-center justify-center rounded-md text-ink"
+              className="flex h-11 w-11 items-center justify-center rounded-md text-ink"
               aria-label="Open menu"
+              aria-expanded={menuOpen}
+              aria-controls="app-mobile-menu"
             >
               <Menu className="h-5 w-5" strokeWidth={1.7} />
             </button>
@@ -268,20 +274,28 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
         {menuOpen && (
           <div className="fixed inset-0 z-50 lg:hidden">
-            <button
+            <div
               className="absolute inset-0 bg-vault/40"
-              onClick={() => setMenuOpen(false)}
-              aria-label="Close menu"
+              onClick={closeMenu}
+              aria-hidden="true"
             />
-            <div className="relative flex h-full w-64 flex-col border-r border-line bg-paper-2">
+            <div
+              ref={menuRef}
+              id="app-mobile-menu"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Account menu"
+              tabIndex={-1}
+              className="relative flex h-full w-64 flex-col border-r border-line bg-paper-2"
+            >
               <button
-                onClick={() => setMenuOpen(false)}
-                className="absolute right-3 top-4 z-10 flex h-8 w-8 items-center justify-center rounded-md text-muted"
+                onClick={closeMenu}
+                className="absolute right-2 top-2 z-10 flex h-11 w-11 items-center justify-center rounded-md text-muted"
                 aria-label="Close menu"
               >
                 <X className="h-4 w-4" strokeWidth={1.7} />
               </button>
-              <SidebarBody onNavigate={() => setMenuOpen(false)} />
+              <SidebarBody onNavigate={closeMenu} />
             </div>
           </div>
         )}

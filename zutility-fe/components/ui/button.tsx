@@ -23,10 +23,10 @@ const buttonVariants = cva(
         link: "text-gold-deep u-link",
       },
       size: {
-        default: "h-10 px-4",
-        sm: "h-9 px-3 text-[13px]",
+        default: "h-11 px-4",
+        sm: "h-11 px-3 text-[13px]",
         lg: "h-12 px-6 text-[15px]",
-        icon: "h-10 w-10",
+        icon: "h-11 w-11",
       },
     },
     defaultVariants: {

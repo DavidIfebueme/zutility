@@ -31,14 +31,28 @@ function matchesFilter(status: string, filter: FilterId): boolean {
 export default function HistoryPage() {
   const [orders, setOrders] = React.useState<OrderHistoryItem[]>([])
   const [loading, setLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState(false)
+  const [reloadKey, setReloadKey] = React.useState(0)
   const [filter, setFilter] = React.useState<FilterId>("all")
 
   React.useEffect(() => {
+    let active = true
     apiGet<OrderHistoryItem[]>("/api/v1/orders/history")
-      .then(setOrders)
-      .catch(() => setOrders([]))
-      .finally(() => setLoading(false))
-  }, [])
+      .then((data) => {
+        if (!active) return
+        setOrders(data)
+        setLoadError(false)
+      })
+      .catch(() => {
+        if (active) setLoadError(true)
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [reloadKey])
 
   const visible = orders.filter((order) => matchesFilter(order.status, filter))
 
@@ -63,7 +77,7 @@ export default function HistoryPage() {
             key={item.id}
             onClick={() => setFilter(item.id)}
             className={cn(
-              "rounded-md border px-2.5 py-1 text-[12px] transition-colors",
+              "min-h-11 rounded-md border px-3 py-2 text-[12px] transition-colors",
               filter === item.id
                 ? "border-line-strong bg-cream text-ink"
                 : "border-transparent text-muted hover:text-ink"
@@ -80,6 +94,24 @@ export default function HistoryPage() {
       {loading ? (
         <div className="flex justify-center rounded-lg border border-line bg-cream py-20">
           <Loader2 className="h-4 w-4 animate-spin text-muted" />
+        </div>
+      ) : loadError ? (
+        <div className="flex flex-col items-center rounded-lg border border-dashed border-line-strong bg-cream/60 px-6 py-16 text-center">
+          <Receipt className="h-5 w-5 text-rust" strokeWidth={1.6} />
+          <p className="mt-3 text-[14px] text-ink">Could not load your orders</p>
+          <p className="mt-1 max-w-xs text-[13px] text-muted">
+            Check your connection and try again. Your orders and payments are unchanged.
+          </p>
+          <Button
+            className="mt-5"
+            size="sm"
+            onClick={() => {
+              setLoading(true)
+              setReloadKey((key) => key + 1)
+            }}
+          >
+            Try again
+          </Button>
         </div>
       ) : visible.length === 0 ? (
         <div className="flex flex-col items-center rounded-lg border border-dashed border-line-strong bg-cream/60 px-6 py-16 text-center">

@@ -97,6 +97,16 @@ function billerName(slug: string): string {
     .replace(/\b\w/g, (letter) => letter.toUpperCase())
 }
 
+function TransactionId({ txid }: { txid: string | null | undefined }) {
+  if (!txid) return null
+  return (
+    <div className="rounded-md border border-line bg-paper px-4 py-3">
+      <p className="label-xs text-muted">Transaction ID</p>
+      <p className="num mt-1 select-all break-all text-[12px] text-ink">{txid}</p>
+    </div>
+  )
+}
+
 function formatSettlement(settlement: SettlementCurrency | null): string | null {
   if (!settlement) return null
   const amount = Number(settlement.amount)
@@ -405,7 +415,7 @@ function OrderPageContent() {
     <div className="mx-auto max-w-3xl space-y-5">
       <Link
         href="/dashboard"
-        className="inline-flex items-center gap-1.5 text-[12px] text-muted transition-colors hover:text-ink"
+        className="inline-flex min-h-11 items-center gap-1.5 text-[12px] text-muted transition-colors hover:text-ink"
       >
         <ArrowLeft className="h-3.5 w-3.5" />
         Back to overview
@@ -425,6 +435,8 @@ function OrderPageContent() {
           </div>
           <div className="flex flex-col items-start gap-1 sm:items-end">
             <span
+              role="status"
+              aria-live="polite"
               className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] ${STATUS_TONE_CLASS[meta.tone]}`}
             >
               {meta.label}
@@ -460,15 +472,9 @@ function OrderPageContent() {
           </div>
         </div>
 
-        {currentSnapshot?.failure_code && (
+        {currentSnapshot?.failure_message && (
           <div className="border-b border-line px-5 py-3">
-            <p className="label-xs text-muted">Failure code</p>
-            <p className="num mt-1 text-[13px] text-ink">{currentSnapshot.failure_code}</p>
-            {currentSnapshot.failure_message && (
-              <p className="mt-1 text-[12px] leading-relaxed text-muted">
-                {currentSnapshot.failure_message}
-              </p>
-            )}
+            <p className="text-[12px] leading-relaxed text-muted">{currentSnapshot.failure_message}</p>
           </div>
         )}
 
@@ -628,6 +634,32 @@ function OrderPageContent() {
           </div>
         )}
 
+        {status === "flagged_for_review" && (
+          <div className="space-y-5 p-6">
+            <div className="flex items-start gap-2.5">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gold/10">
+                <AlertTriangle className="h-4 w-4 text-gold-deep" />
+              </span>
+              <div>
+                <p className="text-lg text-ink">Order in review</p>
+                <p className="mt-1 max-w-lg text-[13px] leading-relaxed text-ink-2">
+                  This order needs a manual check before delivery. Support will follow up by
+                  email. Keep the order ID and transaction ID handy.
+                </p>
+              </div>
+            </div>
+            <TransactionId txid={currentSnapshot?.txid} />
+            <div className="flex flex-wrap gap-2 border-t border-line pt-4">
+              <Button asChild>
+                <Link href="/support">Contact support</Link>
+              </Button>
+              <Button variant="secondary" onClick={() => router.push("/dashboard")}>
+                Back to overview
+              </Button>
+            </div>
+          </div>
+        )}
+
         {status === "completed" && (() => {
           const info = getCompletionInfo(
             currentSnapshot?.utility_type ?? "",
@@ -662,14 +694,14 @@ function OrderPageContent() {
 
               {currentSnapshot?.receipt_url && (
                 <div className="rounded-md border border-line bg-paper px-4 py-3">
-                  <p className="label-xs text-muted">Remita receipt</p>
+                  <p className="label-xs text-muted">Payment receipt</p>
                   <a
                     href={currentSnapshot.receipt_url}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="mt-1 inline-flex items-center gap-1.5 text-[13px] text-gold-deep underline-offset-4 hover:underline"
                   >
-                    View the official Remita receipt
+                    View the receipt
                     <ExternalLink className="h-3.5 w-3.5" />
                   </a>
                 </div>
@@ -735,11 +767,13 @@ function OrderPageContent() {
                   {status === "cancelled" ? "Order cancelled" : "Order failed"}
                 </p>
                 <p className="mt-1 max-w-lg text-[13px] leading-relaxed text-ink-2">
-                  The utility could not be delivered. If ZEC left your wallet, open a support
-                  request with the order ID and the transaction ID.
+                  {status === "cancelled"
+                    ? "This order was cancelled. Nothing was sent to the utility."
+                    : "The utility could not be delivered. If ZEC left your wallet, contact support with the order ID and transaction ID below."}
                 </p>
               </div>
             </div>
+            <TransactionId txid={currentSnapshot?.txid} />
             <div className="flex flex-wrap gap-2 border-t border-line pt-4">
               <Button asChild>
                 <Link href="/support">Contact support</Link>
@@ -767,10 +801,12 @@ function OrderPageContent() {
                 <p className="text-lg text-ink">Payment reversed</p>
                 <p className="mt-1 max-w-lg text-[13px] leading-relaxed text-ink-2">
                   The provider reversed this order after it was delivered. The utility is no longer
-                  active. Support will refund the ZEC you sent to the deposit address.
+                  active. To request a refund, contact support with the order ID, the transaction ID
+                  below, and the Zcash address where you want the refund sent.
                 </p>
               </div>
             </div>
+            <TransactionId txid={currentSnapshot?.txid} />
             <div className="flex flex-wrap gap-2 border-t border-line pt-4">
               <Button asChild>
                 <Link href="/support">Contact support</Link>

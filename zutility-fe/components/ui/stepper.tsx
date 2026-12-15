@@ -18,6 +18,7 @@ export function Stepper({ steps, currentStep, className, ...props }: StepperProp
           <React.Fragment key={step.label}>
             <div className="flex min-w-0 items-center gap-1.5">
               <span
+                aria-current={isActive ? "step" : undefined}
                 className={cn(
                   "flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-medium",
                   isDone
