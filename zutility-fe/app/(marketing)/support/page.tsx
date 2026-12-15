@@ -2,9 +2,6 @@
 
 import * as React from "react"
 import Link from "next/link"
-import { useForm } from "react-hook-form"
-import { zodResolver } from "@hookform/resolvers/zod"
-import * as z from "zod"
 import { ArrowRight, Check, Clock, Mail } from "lucide-react"
 import { SiteHeader } from "@/components/marketing/site-header"
 import { SiteFooter } from "@/components/marketing/site-footer"
@@ -12,17 +9,20 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { apiPost } from "@/lib/api"
 import { useShake } from "@/lib/hooks/useShake"
+import { isValidEmail } from "@/lib/validation"
 import { cn } from "@/lib/utils"
 
-const supportSchema = z.object({
-  email: z.string().email("Invalid email address"),
-  name: z.string().min(1, "Name is required"),
-  orderId: z.string().optional(),
-  subject: z.string().min(1, "Subject is required"),
-  message: z.string().min(10, "Message must be at least 10 characters"),
-})
+interface SupportFields {
+  name: string
+  email: string
+  orderId: string
+  subject: string
+  message: string
+}
 
-type SupportFormValues = z.infer<typeof supportSchema>
+type SupportField = keyof SupportFields
+
+type SupportErrors = Partial<Record<SupportField, string>>
 
 const BEFORE = [
   "Open your order page first. It shows the live state, the deposit address, and the confirmation count.",
@@ -37,26 +37,45 @@ export default function SupportPage() {
   const [submitted, setSubmitted] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [sentOrderId, setSentOrderId] = React.useState<string | null>(null)
+  const [fields, setFields] = React.useState<SupportFields>({
+    name: "",
+    email: "",
+    orderId: "",
+    subject: "",
+    message: "",
+  })
+  const [errors, setErrors] = React.useState<SupportErrors>({})
   const { shaking, shake } = useShake()
 
-  const {
-    register,
-    handleSubmit,
-    formState: { errors },
-  } = useForm<SupportFormValues>({
-    resolver: zodResolver(supportSchema),
-  })
+  const updateField = (field: SupportField, value: string) => {
+    setFields((current) => ({ ...current, [field]: value }))
+    if (errors[field]) setErrors((current) => ({ ...current, [field]: undefined }))
+  }
 
-  const onSubmit = async (data: SupportFormValues) => {
+  const onSubmit = async (event: React.FormEvent) => {
+    event.preventDefault()
+    const nextErrors: SupportErrors = {}
+    if (!fields.name.trim()) nextErrors.name = "Name is required"
+    if (!isValidEmail(fields.email.trim())) nextErrors.email = "Invalid email address"
+    if (!fields.subject.trim()) nextErrors.subject = "Subject is required"
+    if (fields.message.trim().length < 10) {
+      nextErrors.message = "Message must be at least 10 characters"
+    }
+    setErrors(nextErrors)
+    if (Object.keys(nextErrors).length > 0) {
+      shake()
+      return
+    }
+
     setIsLoading(true)
     setError(null)
     try {
-      const orderId = data.orderId?.trim()
+      const orderId = fields.orderId.trim()
       await apiPost("/api/v1/support", {
-        email: data.email,
-        name: data.name,
-        subject: data.subject,
-        message: orderId ? `Order ${orderId}\n\n${data.message}` : data.message,
+        email: fields.email.trim(),
+        name: fields.name.trim(),
+        subject: fields.subject.trim(),
+        message: orderId ? `Order ${orderId}\n\n${fields.message}` : fields.message,
       })
       setSentOrderId(orderId || null)
       setSubmitted(true)
@@ -170,7 +189,7 @@ export default function SupportPage() {
                     </div>
                   </div>
 
-                  <form onSubmit={handleSubmit(onSubmit, shake)} className="mt-6 space-y-4" noValidate>
+                  <form onSubmit={onSubmit} className="mt-6 space-y-4" noValidate>
                     <div className="grid gap-4 sm:grid-cols-2">
                       <div className="space-y-1.5">
                         <label htmlFor="name" className="block text-[13px] font-medium text-ink">
@@ -178,11 +197,12 @@ export default function SupportPage() {
                         </label>
                         <Input
                           id="name"
-                          {...register("name")}
+                          value={fields.name}
+                          onChange={(event) => updateField("name", event.target.value)}
                           type="text"
                           autoComplete="name"
                           placeholder="Your name"
-                          error={errors.name?.message}
+                          error={errors.name}
                         />
                       </div>
 
@@ -192,11 +212,12 @@ export default function SupportPage() {
                         </label>
                         <Input
                           id="email"
-                          {...register("email")}
+                          value={fields.email}
+                          onChange={(event) => updateField("email", event.target.value)}
                           type="email"
                           autoComplete="email"
                           placeholder="you@example.com"
-                          error={errors.email?.message}
+                          error={errors.email}
                         />
                       </div>
                     </div>
@@ -207,11 +228,12 @@ export default function SupportPage() {
                       </label>
                       <Input
                         id="orderId"
-                        {...register("orderId")}
+                        value={fields.orderId}
+                        onChange={(event) => updateField("orderId", event.target.value)}
                         type="text"
                         placeholder="8F2C-41A9"
                         className="num"
-                        error={errors.orderId?.message}
+                        error={errors.orderId}
                       />
                     </div>
 
@@ -221,10 +243,11 @@ export default function SupportPage() {
                       </label>
                       <Input
                         id="subject"
-                        {...register("subject")}
+                        value={fields.subject}
+                        onChange={(event) => updateField("subject", event.target.value)}
                         type="text"
                         placeholder="Failed delivery, wrong meter, underpayment"
-                        error={errors.subject?.message}
+                        error={errors.subject}
                       />
                     </div>
 
@@ -234,13 +257,14 @@ export default function SupportPage() {
                       </label>
                       <textarea
                         id="message"
-                        {...register("message")}
+                        value={fields.message}
+                        onChange={(event) => updateField("message", event.target.value)}
                         rows={6}
                         placeholder="What you paid, when you sent it, and what the order page shows."
                         className="w-full resize-none rounded-lg border border-line bg-cream px-3 py-2.5 text-sm text-ink placeholder:text-muted/70 transition-colors focus-visible:border-line-strong focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-gold-deep"
                       />
                       {errors.message && (
-                        <p className="text-xs text-rust">{errors.message.message}</p>
+                        <p className="text-xs text-rust">{errors.message}</p>
                       )}
                     </div>
 

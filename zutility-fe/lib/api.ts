@@ -148,13 +148,16 @@ export function getWsBaseUrl(): string {
   return wsBase
 }
 
-function getAuthHeaders(): Record<string, string> {
-  const headers: Record<string, string> = {
-    'content-type': 'application/json',
+function getAuthHeaders(options: { json?: boolean; csrf?: boolean } = {}): Record<string, string> {
+  const headers: Record<string, string> = {}
+  if (options.json) {
+    headers['content-type'] = 'application/json'
   }
-  const csrf = getCsrfToken()
-  if (csrf) {
-    headers['x-csrf-token'] = csrf
+  if (options.csrf) {
+    const csrf = getCsrfToken()
+    if (csrf) {
+      headers['x-csrf-token'] = csrf
+    }
   }
   return headers
 }
@@ -173,7 +176,7 @@ async function endSession() {
     await fetch(`${apiBase}/api/v1/auth/logout`, {
       method: 'POST',
       credentials: 'include',
-      headers: getAuthHeaders(),
+      headers: getAuthHeaders({ json: true, csrf: true }),
     })
   } catch {}
 
@@ -250,7 +253,6 @@ export async function ensureFreshSession(): Promise<void> {
 export async function apiGet<T>(path: string): Promise<T> {
   const doRequest = () => fetch(`${apiBase}${path}`, {
     method: 'GET',
-    headers: getAuthHeaders(),
     credentials: 'include',
     cache: 'no-store',
   })
@@ -261,7 +263,7 @@ export async function apiGet<T>(path: string): Promise<T> {
 export async function apiPost<T>(path: string, body: unknown): Promise<T> {
   const doRequest = () => fetch(`${apiBase}${path}`, {
     method: 'POST',
-    headers: getAuthHeaders(),
+    headers: getAuthHeaders({ json: true, csrf: true }),
     credentials: 'include',
     body: JSON.stringify(body),
   })
@@ -272,7 +274,7 @@ export async function apiPost<T>(path: string, body: unknown): Promise<T> {
 export async function apiPostRaw(path: string, body: unknown): Promise<Response> {
   return fetch(`${apiBase}${path}`, {
     method: 'POST',
-    headers: getAuthHeaders(),
+    headers: getAuthHeaders({ json: true, csrf: true }),
     credentials: 'include',
     body: JSON.stringify(body),
   })

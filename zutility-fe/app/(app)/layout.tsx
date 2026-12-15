@@ -25,6 +25,7 @@ import { Button } from "@/components/ui/button"
 import { RateTicker } from "@/components/ui/rate-ticker"
 import { WordmarkLink } from "@/components/ui/wordmark"
 import { ThemeToggle } from "@/components/theme-provider"
+import { AppToaster } from "@/components/ui/app-toaster"
 
 const NAV_ITEMS = [
   { href: "/dashboard", label: "Overview", icon: Home },
@@ -186,23 +187,24 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     return () => document.removeEventListener("visibilitychange", keepFresh)
   }, [isAuthenticated])
 
+  let content: React.ReactNode = children
+
   if (!hasHydrated || (!isAuthenticated && !sessionChecked)) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-paper">
+    content = (
+      <div className="flex flex-col items-center py-24 text-center" aria-busy="true">
         <div className="h-6 w-6 animate-spin rounded-full border-2 border-line-strong border-t-ink" />
+        <p className="mt-3 text-[13px] text-muted">Loading your account…</p>
       </div>
     )
-  }
-
-  if (!isAuthenticated && sessionError) {
-    return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-paper px-6 text-center">
+  } else if (!isAuthenticated && sessionError) {
+    content = (
+      <div className="flex flex-col items-center py-24 text-center">
         <p className="label-xs text-muted">Session</p>
-        <p className="max-w-xs text-lg text-ink">We could not confirm your session.</p>
-        <p className="max-w-xs text-[13px] text-muted">
+        <p className="mt-2 max-w-xs text-lg text-ink">We could not confirm your session.</p>
+        <p className="mt-1 max-w-xs text-[13px] text-muted">
           Check your connection and try again. Nothing was lost.
         </p>
-        <div className="flex items-center gap-2">
+        <div className="mt-5 flex items-center gap-2">
           <Button
             onClick={() => {
               setSessionError(false)
@@ -218,14 +220,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         </div>
       </div>
     )
-  }
-
-  if (!isAuthenticated) {
-    return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-paper px-6 text-center">
+  } else if (!isAuthenticated) {
+    content = (
+      <div className="flex flex-col items-center py-24 text-center">
         <p className="label-xs text-muted">Session</p>
-        <p className="max-w-xs text-lg text-ink">Sign in to see your orders.</p>
-        <Button asChild>
+        <p className="mt-2 max-w-xs text-lg text-ink">Sign in to see your orders.</p>
+        <Button asChild className="mt-5">
           <Link href={`/login?next=${encodeURIComponent(pathname)}`}>Sign in</Link>
         </Button>
       </div>
@@ -282,8 +282,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           </div>
         )}
 
-        <main className="mx-auto w-full max-w-4xl px-5 py-8 sm:px-8 sm:py-10">{children}</main>
+        <main className="mx-auto w-full max-w-4xl px-5 py-8 sm:px-8 sm:py-10">{content}</main>
       </div>
+      <AppToaster />
     </div>
   )
 }

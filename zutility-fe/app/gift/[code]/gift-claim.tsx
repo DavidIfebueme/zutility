@@ -18,10 +18,14 @@ import type { GiftView, OrderStatus } from "@/lib/types"
 const apiBase = getApiBaseUrl()
 
 async function giftRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {}
+  if (init?.body !== undefined) {
+    headers["content-type"] = "application/json"
+  }
   const response = await fetch(`${apiBase}${path}`, {
     cache: "no-store",
     ...init,
-    headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
+    headers: { ...headers, ...(init?.headers ?? {}) },
   })
   if (!response.ok) {
     let message = `Request failed with status ${response.status}`

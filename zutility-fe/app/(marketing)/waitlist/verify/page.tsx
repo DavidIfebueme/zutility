@@ -4,20 +4,12 @@ import * as React from "react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { Suspense } from "react"
-import { useForm } from "react-hook-form"
-import { zodResolver } from "@hookform/resolvers/zod"
-import * as z from "zod"
 import { ArrowRight, Check, Loader2, MailCheck } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { AuthShell } from "@/components/auth/auth-shell"
 import { apiPost } from "@/lib/api"
-
-const resendSchema = z.object({
-  email: z.string().email("Invalid email address"),
-})
-
-type ResendFormValues = z.infer<typeof resendSchema>
+import { isValidEmail } from "@/lib/validation"
 
 interface VerifyResult {
   email: string
@@ -55,21 +47,22 @@ function WaitlistVerifyContent() {
       .finally(() => setIsVerifying(false))
   }, [tokenParam])
 
-  const {
-    register,
-    handleSubmit,
-    formState: { errors },
-  } = useForm<ResendFormValues>({
-    resolver: zodResolver(resendSchema),
-  })
+  const [email, setEmail] = React.useState("")
+  const [emailError, setEmailError] = React.useState<string | undefined>()
 
-  const handleResend = async (data: ResendFormValues) => {
+  const handleResend = async (event: React.FormEvent) => {
+    event.preventDefault()
     if (cooldown > 0) return
+    if (!isValidEmail(email.trim())) {
+      setEmailError("Invalid email address")
+      return
+    }
+    setEmailError(undefined)
     setIsResending(true)
     setResendError(null)
     setResent(false)
     try {
-      await apiPost("/api/v1/waitlist/resend", { email: data.email })
+      await apiPost("/api/v1/waitlist/resend", { email: email.trim() })
       setResent(true)
       setCooldown(60)
     } catch {
@@ -152,14 +145,18 @@ function WaitlistVerifyContent() {
           <p className="text-[13px] text-muted">
             {verifyFailed ? "Request a new link." : "Nothing arrived?"}
           </p>
-          <form onSubmit={handleSubmit(handleResend)} className="mt-3 space-y-3" noValidate>
+          <form onSubmit={handleResend} className="mt-3 space-y-3" noValidate>
             <Input
-              {...register("email")}
+              value={email}
+              onChange={(event) => {
+                setEmail(event.target.value)
+                if (emailError) setEmailError(undefined)
+              }}
               type="email"
               autoComplete="email"
               placeholder="you@example.com"
               aria-label="Email address"
-              error={errors.email?.message}
+              error={emailError}
             />
             <Button
               variant="secondary"

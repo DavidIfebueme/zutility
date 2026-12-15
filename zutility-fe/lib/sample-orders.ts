@@ -1,4 +1,6 @@
 import type { BrandIconId } from '@/lib/constants'
+import { formatDisplay, type CurrencyCode, type DisplayText } from '@/lib/money'
+import type { RateResponse } from '@/lib/types'
 
 export interface SampleOrder {
   id: string
@@ -51,3 +53,42 @@ export const SAMPLE_ORDERS: SampleOrder[] = [
     brand: "airtel",
   },
 ]
+
+function sampleValue(
+  amountNgn: number,
+  currency: CurrencyCode,
+  rate: RateResponse | null
+): number {
+  if (currency === "NGN") return amountNgn
+  if (!rate) return 0
+  const usdNgn = parseFloat(rate.usd_ngn) || 0
+  if (usdNgn <= 0) return 0
+  if (currency === "USD") return amountNgn / usdNgn
+  const quote = (rate.fx ?? []).find((entry) => entry.quote === currency)
+  const perUsd = quote ? parseFloat(quote.per_usd) || 0 : 0
+  if (perUsd <= 0) return 0
+  return (amountNgn / usdNgn) * perUsd
+}
+
+export function sampleAmounts(
+  currency: CurrencyCode,
+  rate: RateResponse | null
+): Record<string, DisplayText> {
+  return Object.fromEntries(
+    SAMPLE_ORDERS.map((sample) => {
+      const converted = sampleValue(sample.amountNgn, currency, rate)
+      const available = currency === "NGN" || converted > 0
+      return [
+        sample.id,
+        formatDisplay(
+          {
+            currency,
+            amount: available ? String(converted) : null,
+            rate_available: available,
+          },
+          sample.amountNgn
+        ),
+      ]
+    })
+  )
+}

@@ -4,9 +4,6 @@ import * as React from "react"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Suspense } from "react"
-import { useForm } from "react-hook-form"
-import { zodResolver } from "@hookform/resolvers/zod"
-import * as z from "zod"
 import { Eye, EyeOff } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -15,43 +12,43 @@ import { apiPostRaw } from "@/lib/api"
 import { useShake } from "@/lib/hooks/useShake"
 import { toast } from "sonner"
 
-const resetSchema = z.object({
-  password: z.string().min(8, "Use at least 8 characters"),
-  confirmPassword: z.string(),
-}).refine((data) => data.password === data.confirmPassword, {
-  message: "Passwords do not match",
-  path: ["confirmPassword"],
-})
-
-type ResetFormValues = z.infer<typeof resetSchema>
+interface ResetErrors {
+  password?: string
+  confirmPassword?: string
+}
 
 function ResetPasswordContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const token = searchParams.get("token")
+  const [password, setPassword] = React.useState("")
+  const [confirmPassword, setConfirmPassword] = React.useState("")
+  const [errors, setErrors] = React.useState<ResetErrors>({})
   const [isLoading, setIsLoading] = React.useState(false)
   const [success, setSuccess] = React.useState(false)
   const [showPassword, setShowPassword] = React.useState(false)
   const { shaking, shake } = useShake()
 
-  const {
-    register,
-    handleSubmit,
-    formState: { errors },
-  } = useForm<ResetFormValues>({
-    resolver: zodResolver(resetSchema),
-  })
-
-  const onSubmit = async (data: ResetFormValues) => {
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault()
     if (!token) {
       toast.error("The reset token is missing")
       return
     }
+    const nextErrors: ResetErrors = {}
+    if (password.length < 8) nextErrors.password = "Use at least 8 characters"
+    if (password !== confirmPassword) nextErrors.confirmPassword = "Passwords do not match"
+    setErrors(nextErrors)
+    if (nextErrors.password || nextErrors.confirmPassword) {
+      shake()
+      return
+    }
+
     setIsLoading(true)
     try {
       const res = await apiPostRaw("/api/v1/auth/reset-password", {
         token,
-        password: data.password,
+        password,
       })
       if (res.ok) {
         setSuccess(true)
@@ -98,18 +95,22 @@ function ResetPasswordContent() {
           The new password is active.
         </div>
       ) : (
-        <form onSubmit={handleSubmit(onSubmit, shake)} className="space-y-4" noValidate>
+        <form onSubmit={handleSubmit} className="space-y-4" noValidate>
           <div className="space-y-1.5">
             <label htmlFor="password" className="block text-[13px] font-medium text-ink">
               New password
             </label>
             <Input
               id="password"
-              {...register("password")}
+              value={password}
+              onChange={(event) => {
+                setPassword(event.target.value)
+                if (errors.password) setErrors((current) => ({ ...current, password: undefined }))
+              }}
               type={showPassword ? "text" : "password"}
               autoComplete="new-password"
               placeholder="At least 8 characters"
-              error={errors.password?.message}
+              error={errors.password}
               rightElement={
                 <button
                   type="button"
@@ -129,11 +130,17 @@ function ResetPasswordContent() {
             </label>
             <Input
               id="confirmPassword"
-              {...register("confirmPassword")}
+              value={confirmPassword}
+              onChange={(event) => {
+                setConfirmPassword(event.target.value)
+                if (errors.confirmPassword) {
+                  setErrors((current) => ({ ...current, confirmPassword: undefined }))
+                }
+              }}
               type={showPassword ? "text" : "password"}
               autoComplete="new-password"
               placeholder="Repeat the password"
-              error={errors.confirmPassword?.message}
+              error={errors.confirmPassword}
             />
           </div>
 

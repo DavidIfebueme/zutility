@@ -2,7 +2,6 @@
 
 import * as React from "react"
 import { Monitor, Moon, Sun } from "lucide-react"
-import { Toaster } from "sonner"
 import { cn } from "@/lib/utils"
 
 export type Theme = "light" | "dark" | "system"
@@ -138,24 +137,5 @@ export function ThemePicker() {
         )
       })}
     </div>
-  )
-}
-
-export function AppToaster() {
-  const { resolvedTheme } = useTheme()
-
-  return (
-    <Toaster
-      theme={resolvedTheme}
-      position="bottom-right"
-      toastOptions={{
-        style: {
-          background: "var(--cream)",
-          border: "1px solid var(--line)",
-          color: "var(--ink)",
-          borderRadius: "8px",
-        },
-      }}
-    />
   )
 }

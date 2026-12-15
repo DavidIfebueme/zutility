@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { Fraunces, Geist, Geist_Mono } from 'next/font/google';
-import { AppToaster, ThemeProvider } from '@/components/theme-provider';
+import { ThemeProvider } from '@/components/theme-provider';
 import './globals.css';
 
 const fraunces = Fraunces({
@@ -40,10 +40,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
       <body className="font-sans bg-paper text-ink antialiased" suppressHydrationWarning>
-        <ThemeProvider>
-          {children}
-          <AppToaster />
-        </ThemeProvider>
+        <ThemeProvider>{children}</ThemeProvider>
       </body>
     </html>
   );

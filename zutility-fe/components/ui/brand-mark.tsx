@@ -41,7 +41,8 @@ export function BrandMark({ id, size = 24, className }: BrandMarkProps) {
       alt=""
       width={size}
       height={size}
-      unoptimized
+      sizes={`${size}px`}
+      unoptimized={src.endsWith(".svg")}
       className={`object-contain ${className ?? ""}`}
       aria-hidden="true"
     />

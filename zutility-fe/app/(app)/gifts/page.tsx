@@ -7,6 +7,7 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { apiGet, apiPost } from "@/lib/api"
 import { findProductBySlug } from "@/lib/catalogue"
+import { loadCatalogue } from "@/lib/catalogue-cache"
 import { DisplayAmount } from "@/components/ui/display-amount"
 import type { CatalogueResponse, GiftSummary } from "@/lib/types"
 
@@ -58,7 +59,7 @@ export default function GiftsPage() {
   const [catalogue, setCatalogue] = React.useState<CatalogueResponse | null>(null)
 
   React.useEffect(() => {
-    apiGet<CatalogueResponse>("/api/v1/catalogue")
+    loadCatalogue()
       .then(setCatalogue)
       .catch(() => setCatalogue(null))
   }, [])

@@ -2,40 +2,32 @@
 
 import * as React from "react"
 import Link from "next/link"
-import { useForm } from "react-hook-form"
-import { zodResolver } from "@hookform/resolvers/zod"
-import * as z from "zod"
 import { ArrowLeft, MailCheck } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { AuthFooterLink, AuthShell } from "@/components/auth/auth-shell"
 import { apiPostRaw } from "@/lib/api"
 import { useShake } from "@/lib/hooks/useShake"
+import { isValidEmail } from "@/lib/validation"
 import { toast } from "sonner"
 
-const forgotSchema = z.object({
-  email: z.string().email("Enter a valid email address"),
-})
-
-type ForgotFormValues = z.infer<typeof forgotSchema>
-
 export default function ForgotPasswordPage() {
+  const [email, setEmail] = React.useState("")
+  const [emailError, setEmailError] = React.useState<string | undefined>()
   const [isLoading, setIsLoading] = React.useState(false)
   const [sent, setSent] = React.useState(false)
   const { shaking, shake } = useShake()
 
-  const {
-    register,
-    handleSubmit,
-    formState: { errors },
-  } = useForm<ForgotFormValues>({
-    resolver: zodResolver(forgotSchema),
-  })
-
-  const onSubmit = async (data: ForgotFormValues) => {
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (!isValidEmail(email.trim())) {
+      setEmailError("Enter a valid email address")
+      shake()
+      return
+    }
     setIsLoading(true)
     try {
-      await apiPostRaw("/api/v1/auth/forgot-password", { email: data.email })
+      await apiPostRaw("/api/v1/auth/forgot-password", { email: email.trim() })
       setSent(true)
       toast.success("If the account exists, a reset link is on the way")
     } catch {
@@ -64,18 +56,22 @@ export default function ForgotPasswordPage() {
           </p>
         </div>
       ) : (
-        <form onSubmit={handleSubmit(onSubmit, shake)} className="space-y-4" noValidate>
+        <form onSubmit={handleSubmit} className="space-y-4" noValidate>
           <div className="space-y-1.5">
             <label htmlFor="email" className="block text-[13px] font-medium text-ink">
               Email
             </label>
             <Input
               id="email"
-              {...register("email")}
+              value={email}
+              onChange={(event) => {
+                setEmail(event.target.value)
+                if (emailError) setEmailError(undefined)
+              }}
               type="email"
               autoComplete="email"
               placeholder="you@example.com"
-              error={errors.email?.message}
+              error={emailError}
             />
           </div>
 

@@ -2,7 +2,6 @@
 
 import * as React from "react"
 import { useRouter } from "next/navigation"
-import * as z from "zod"
 import {
   Check,
   Gift,
@@ -42,7 +41,6 @@ import type {
   CatalogueResponse,
   CatalogueVariationItem,
 } from "@/lib/types"
-import { amountToMinor, buildAad, sealPayload } from "@/lib/sealed"
 import { formatAmount, isCurrencyCode } from "@/lib/currency"
 import {
   categoriesWithProducts,
@@ -62,21 +60,7 @@ import { cn } from "@/lib/utils"
 import { networkWarning } from "@/lib/network"
 import { INVALID_PHONE_MESSAGE, normalizePhone } from "@/lib/phone"
 import { brandIconForSlug } from "@/lib/brand-logo"
-
-const createOrderSchema = z.object({
-  utility_type: z.string().min(1),
-  utility_slug: z.string().min(1),
-  service_ref: z.string().min(1),
-  zec_address_type: z.literal("shielded"),
-  product_id: z.string().min(1),
-  country_iso2: z.string().length(2),
-  variation_code: z.string().optional(),
-  settlement: z.object({
-    currency: z.string().length(3),
-    amount: z.string().min(1),
-  }),
-  inputs: z.record(z.string(), z.string()),
-})
+import { loadCatalogue } from "@/lib/catalogue-cache"
 
 const GIFT_MAX_NGN = 100_000
 const GIFT_WINDOWS = [
@@ -191,7 +175,7 @@ export default function PayPage() {
 
   React.useEffect(() => {
     let cancelled = false
-    apiGet<CatalogueResponse>("/api/v1/catalogue")
+    loadCatalogue()
       .then((data) => {
         if (cancelled) return
         setCatalogue(data)
@@ -450,7 +434,7 @@ export default function PayPage() {
         return
       }
 
-      const payload = createOrderSchema.parse({
+      const payload = {
         utility_type: categoryUtilityType(productCategory),
         utility_slug: product.slug,
         service_ref: reference,
@@ -460,7 +444,7 @@ export default function PayPage() {
         variation_code: variationCode ?? undefined,
         settlement: { currency: product.currency, amount },
         inputs: trimmedInputs,
-      })
+      }
 
       if (product.sealed_dispatch) {
         if (!user?.id) {
@@ -468,6 +452,7 @@ export default function PayPage() {
           return
         }
 
+        const { amountToMinor, buildAad, sealPayload } = await import("@/lib/sealed")
         const keys = await apiGet<DispatchKeysResponse>("/api/v1/dispatch/keys")
         const key = keys.keys[0]
         if (!key) {

@@ -3,9 +3,6 @@
 import * as React from "react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
-import { useForm } from "react-hook-form"
-import { zodResolver } from "@hookform/resolvers/zod"
-import * as z from "zod"
 import { Suspense } from "react"
 import { ArrowRight, Check, Copy } from "lucide-react"
 import { SiteHeader } from "@/components/marketing/site-header"
@@ -14,13 +11,11 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { apiPost, apiGet } from "@/lib/api"
 import { useShake } from "@/lib/hooks/useShake"
+import { isValidEmail } from "@/lib/validation"
 
-const waitlistSchema = z.object({
-  email: z.string().email("Invalid email address"),
-  displayName: z.string().optional(),
-})
-
-type WaitlistFormValues = z.infer<typeof waitlistSchema>
+interface WaitlistErrors {
+  email?: string
+}
 
 interface WaitlistJoinResponse {
   referral_code: string
@@ -43,21 +38,23 @@ function WaitlistContent() {
   const [copied, setCopied] = React.useState(false)
   const [stats, setStats] = React.useState<WaitlistStats | null>(null)
   const [error, setError] = React.useState<string | null>(null)
+  const [email, setEmail] = React.useState("")
+  const [displayName, setDisplayName] = React.useState("")
+  const [fieldErrors, setFieldErrors] = React.useState<WaitlistErrors>({})
   const { shaking, shake } = useShake()
-
-  const {
-    register,
-    handleSubmit,
-    formState: { errors },
-  } = useForm<WaitlistFormValues>({
-    resolver: zodResolver(waitlistSchema),
-  })
 
   React.useEffect(() => {
     apiGet<WaitlistStats>("/api/v1/waitlist/stats").then(setStats).catch(() => {})
   }, [])
 
-  const onSubmit = async (data: WaitlistFormValues) => {
+  const onSubmit = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (!isValidEmail(email.trim())) {
+      setFieldErrors({ email: "Invalid email address" })
+      shake()
+      return
+    }
+    setFieldErrors({})
     setIsLoading(true)
     setError(null)
     try {
@@ -68,8 +65,8 @@ function WaitlistContent() {
       }
 
       const result = await apiPost<WaitlistJoinResponse>("/api/v1/waitlist/join", {
-        email: data.email,
-        display_name: data.displayName || undefined,
+        email: email.trim(),
+        display_name: displayName.trim() || undefined,
         ref_code: refCode || undefined,
         ...utmParams,
       })
@@ -247,18 +244,22 @@ function WaitlistContent() {
                     One email. A confirmation link. That is the whole step.
                   </p>
 
-                  <form onSubmit={handleSubmit(onSubmit, shake)} className="mt-6 space-y-4" noValidate>
+                  <form onSubmit={onSubmit} className="mt-6 space-y-4" noValidate>
                     <div className="space-y-1.5">
                       <label htmlFor="email" className="block text-[13px] font-medium text-ink">
                         Email
                       </label>
                       <Input
                         id="email"
-                        {...register("email")}
+                        value={email}
+                        onChange={(event) => {
+                          setEmail(event.target.value)
+                          if (fieldErrors.email) setFieldErrors({})
+                        }}
                         type="email"
                         autoComplete="email"
                         placeholder="you@example.com"
-                        error={errors.email?.message}
+                        error={fieldErrors.email}
                       />
                     </div>
 
@@ -268,11 +269,11 @@ function WaitlistContent() {
                       </label>
                       <Input
                         id="displayName"
-                        {...register("displayName")}
+                        value={displayName}
+                        onChange={(event) => setDisplayName(event.target.value)}
                         type="text"
                         autoComplete="name"
                         placeholder="What we should call you"
-                        error={errors.displayName?.message}
                       />
                     </div>
 

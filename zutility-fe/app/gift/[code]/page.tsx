@@ -4,6 +4,7 @@ import { formatZEC } from "@/lib/utils"
 import { billerBySlug } from "@/lib/catalogue"
 import type { CatalogueResponse, GiftView } from "@/lib/types"
 import { GiftClaim } from "./gift-claim"
+import { AppToaster } from "@/components/ui/app-toaster"
 
 const apiBase = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || "http://127.0.0.1:3001"
 
@@ -57,5 +58,10 @@ export default async function GiftPage({ params }: { params: Promise<{ code: str
   const { code } = await params
   const [gift, catalogue] = await Promise.all([fetchGift(code), fetchCatalogue()])
   const biller = gift ? billerBySlug(catalogue, gift.utility_slug) : null
-  return <GiftClaim code={code} initialGift={gift} biller={biller} />
+  return (
+    <>
+      <GiftClaim code={code} initialGift={gift} biller={biller} />
+      <AppToaster />
+    </>
+  )
 }
