@@ -593,3 +593,83 @@ async fn vtpass_delivered_webhook_creates_terminal_notification_once() {
         .await
         .expect("cleanup deposit address");
 }
+
+#[tokio::test]
+async fn inlomax_success_webhook_creates_terminal_notification() {
+    let Some(pool) = support::pool().await else {
+        return;
+    };
+    let session = support::session(&pool).await.expect("session");
+    let order_id = insert_dispatching_order(&pool, session.user_id).await;
+
+    let mut config = support::app_config(None, 1440);
+    config.inlomax_api_key = Some(SecretString::from(String::from("inlomax-key")));
+    config.inlomax_webhook_secret = Some(SecretString::from(String::from("inlomax-webhook")));
+    let app = support::authed_app_with_config(pool.clone(), &config, &session);
+
+    let payload = json!({
+        "data": {
+            "reference": order_id.to_string(),
+            "status": "success",
+        }
+    });
+    let raw = payload.to_string();
+    let mut mac = Hmac::<Sha256>::new_from_slice(b"inlomax-webhook").expect("hmac");
+    mac.update(raw.as_bytes());
+    let signature = hex::encode(mac.finalize().into_bytes());
+
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/v1/webhooks/inlomax")
+        .header("content-type", "application/json")
+        .header("x-inlomax-signature", &signature)
+        .body(Body::from(raw))
+        .expect("webhook request");
+    let response = app.oneshot(request).await.expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let notifications: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM notifications WHERE order_id = $1 AND type = 'order_completed'",
+    )
+    .bind(order_id)
+    .fetch_one(&pool)
+    .await
+    .expect("notifications");
+    assert_eq!(notifications, 1);
+
+    sqlx::query("DELETE FROM order_emails WHERE order_id = $1")
+        .bind(order_id)
+        .execute(&pool)
+        .await
+        .expect("cleanup emails");
+    sqlx::query("DELETE FROM notifications WHERE order_id = $1")
+        .bind(order_id)
+        .execute(&pool)
+        .await
+        .expect("cleanup notifications");
+    sqlx::query("DELETE FROM audit_log WHERE order_id = $1")
+        .bind(order_id)
+        .execute(&pool)
+        .await
+        .expect("cleanup audit");
+    sqlx::query("DELETE FROM dispatch_attempts WHERE order_id = $1")
+        .bind(order_id)
+        .execute(&pool)
+        .await
+        .expect("cleanup attempts");
+    let address: String = sqlx::query_scalar("SELECT deposit_address FROM orders WHERE id = $1")
+        .bind(order_id)
+        .fetch_one(&pool)
+        .await
+        .expect("cleanup address lookup");
+    sqlx::query("DELETE FROM orders WHERE id = $1")
+        .bind(order_id)
+        .execute(&pool)
+        .await
+        .expect("cleanup order");
+    sqlx::query("DELETE FROM deposit_addresses WHERE address = $1")
+        .bind(address)
+        .execute(&pool)
+        .await
+        .expect("cleanup deposit address");
+}
