@@ -1267,13 +1267,10 @@ async fn enforce_validate_velocity(state: &HttpState, user_id: Uuid) -> Result<(
 #[utoipa::path(
     get,
     path = "/api/v1/orders/{order_id}",
-    params(
-        ("order_id" = Uuid, Path, description = "Order id"),
-        ("token" = String, Query, description = "Order access token")
-    ),
+    params(("order_id" = Uuid, Path, description = "Order id")),
     responses(
         (status = 200, description = "Order status", body = OrderStatusResponse),
-        (status = 403, description = "Invalid order token", body = super::error::ErrorEnvelope),
+        (status = 403, description = "Not the order owner", body = super::error::ErrorEnvelope),
         (status = 404, description = "Order not found", body = super::error::ErrorEnvelope),
         (status = 500, description = "Internal error", body = super::error::ErrorEnvelope)
     )
@@ -1353,13 +1350,10 @@ pub async fn get_order(
 #[utoipa::path(
     post,
     path = "/api/v1/orders/{order_id}/cancel",
-    params(
-        ("order_id" = Uuid, Path, description = "Order id"),
-        ("token" = String, Query, description = "Order access token")
-    ),
+    params(("order_id" = Uuid, Path, description = "Order id")),
     responses(
         (status = 200, description = "Order cancelled", body = CancelOrderResponse),
-        (status = 403, description = "Invalid order token", body = super::error::ErrorEnvelope),
+        (status = 403, description = "Not the order owner", body = super::error::ErrorEnvelope),
         (status = 404, description = "Order not found", body = super::error::ErrorEnvelope),
         (status = 409, description = "Invalid status for cancel", body = super::error::ErrorEnvelope),
         (status = 500, description = "Internal error", body = super::error::ErrorEnvelope)

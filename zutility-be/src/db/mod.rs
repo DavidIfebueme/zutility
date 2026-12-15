@@ -1966,33 +1966,6 @@ pub async fn active_school_fee_order_exists(
     Ok(exists)
 }
 
-pub async fn find_school_fee_order_by_rrr(
-    pool: &PgPool,
-    service_ref_hmac: Option<&[u8]>,
-    plaintext_fallback: &str,
-) -> Result<Option<OrderRow>> {
-    let row = sqlx::query(&format!(
-        "SELECT {ORDER_COLUMNS}
-         FROM orders
-         WHERE utility_type = 'school_fees'
-           AND (
-               service_ref_hmac = $1
-               OR (service_ref_hmac IS NULL AND service_ref = $2)
-           )
-           AND status IN (
-               'utility_dispatching', 'completed', 'failed', 'reversed', 'flagged_for_review'
-           )
-         ORDER BY created_at DESC
-         LIMIT 1"
-    ))
-    .bind(service_ref_hmac)
-    .bind(plaintext_fallback)
-    .fetch_optional(pool)
-    .await?;
-
-    row.map(map_order_row).transpose()
-}
-
 pub async fn dispatch_started_at(pool: &PgPool, order_id: Uuid) -> Result<Option<DateTime<Utc>>> {
     let started_at: Option<DateTime<Utc>> = sqlx::query_scalar(
         "SELECT created_at FROM audit_log
