@@ -1558,7 +1558,7 @@ pub async fn mark_ops_alert_sent(pool: &PgPool, id: Uuid) -> Result<()> {
     sqlx::query(
         "UPDATE ops_alerts
          SET status = 'sent', sent_at = now(), lease_until = NULL, updated_at = now()
-         WHERE id = $1",
+         WHERE id = $1 AND status = 'sending'",
     )
     .bind(id)
     .execute(pool)
@@ -1581,7 +1581,7 @@ pub async fn mark_ops_alert_failed(pool: &PgPool, id: Uuid, error: &str) -> Resu
              last_error = $2,
              lease_until = NULL,
              updated_at = now()
-         WHERE id = $1",
+         WHERE id = $1 AND status = 'sending'",
     )
     .bind(id)
     .bind(error)
@@ -3610,9 +3610,10 @@ pub async fn create_notification(
     body: &str,
     detail: Value,
 ) -> Result<()> {
-    sqlx::query(
+    let inserted = sqlx::query(
         "INSERT INTO notifications (user_id, order_id, type, title, body, detail)
-         VALUES ($1, $2, $3, $4, $5, $6)",
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (order_id, type) DO NOTHING",
     )
     .bind(user_id)
     .bind(order_id)
@@ -3621,8 +3622,152 @@ pub async fn create_notification(
     .bind(body)
     .bind(detail)
     .execute(pool)
-    .await?;
+    .await?
+    .rows_affected();
+
+    if inserted > 0
+        && let Some(order_id) = order_id
+        && let Some(email_type) = order_email_type(notification_type)
+    {
+        let subject = format!("zutility: {title}");
+        let body = format!("{body}\n\nOrder: {order_id}\nSign in to zutility to view the order.");
+        if let Err(error) = sqlx::query(
+            "INSERT INTO order_emails (order_id, email_type, to_email, subject, body)
+             SELECT o.id, $2, u.email, $3, $4
+             FROM orders o
+             JOIN users u ON u.id = o.user_id
+             WHERE o.id = $1 AND o.user_id IS NOT NULL AND u.deleted_at IS NULL
+             ON CONFLICT (order_id, email_type) DO NOTHING",
+        )
+        .bind(order_id)
+        .bind(email_type)
+        .bind(&subject)
+        .bind(&body)
+        .execute(pool)
+        .await
+        {
+            tracing::warn!(order_id = %order_id, error = %error, "failed to enqueue order email");
+        }
+    }
+
     Ok(())
+}
+
+fn order_email_type(notification_type: &str) -> Option<&'static str> {
+    match notification_type {
+        "payment_detected" => Some("payment_detected"),
+        "order_completed" => Some("completed"),
+        "order_failed" => Some("failed"),
+        "order_flagged" => Some("flagged"),
+        "order_reversed" => Some("reversed"),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct OrderEmail {
+    pub id: Uuid,
+    pub to_email: String,
+    pub subject: String,
+    pub body: String,
+    pub attempts: i32,
+}
+
+pub async fn claim_order_email(pool: &PgPool) -> Result<Option<OrderEmail>> {
+    let row = sqlx::query(
+        "WITH candidate AS (
+            SELECT id FROM order_emails
+            WHERE status = 'pending' AND next_attempt_at <= now()
+            ORDER BY created_at
+            FOR UPDATE SKIP LOCKED
+            LIMIT 1
+         )
+         UPDATE order_emails alert
+         SET status = 'sending',
+             attempts = alert.attempts + 1,
+             lease_until = now() + interval '2 minutes',
+             updated_at = now()
+         FROM candidate
+         WHERE alert.id = candidate.id
+         RETURNING alert.id, alert.to_email, alert.subject, alert.body, alert.attempts",
+    )
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(row) = row else {
+        return Ok(None);
+    };
+
+    Ok(Some(OrderEmail {
+        id: row.try_get("id")?,
+        to_email: row.try_get("to_email")?,
+        subject: row.try_get("subject")?,
+        body: row.try_get("body")?,
+        attempts: row.try_get("attempts")?,
+    }))
+}
+
+pub async fn requeue_stale_order_emails(pool: &PgPool) -> Result<u64> {
+    let rows = sqlx::query(
+        "UPDATE order_emails
+         SET status = 'pending', next_attempt_at = now(), lease_until = NULL, updated_at = now()
+         WHERE status = 'sending' AND lease_until < now()",
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+
+    Ok(rows)
+}
+
+pub async fn mark_order_email_sent(pool: &PgPool, id: Uuid) -> Result<()> {
+    sqlx::query(
+        "UPDATE order_emails
+         SET status = 'sent', sent_at = now(), lease_until = NULL, updated_at = now()
+         WHERE id = $1 AND status = 'sending'",
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
+pub async fn mark_order_email_failed(pool: &PgPool, id: Uuid, error: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE order_emails
+         SET status = CASE WHEN attempts >= 5 THEN 'failed' ELSE 'pending' END,
+             next_attempt_at = now() + make_interval(secs => CASE attempts
+                 WHEN 1 THEN 60
+                 WHEN 2 THEN 300
+                 WHEN 3 THEN 900
+                 WHEN 4 THEN 3600
+                 ELSE 21600
+             END),
+             last_error = $2,
+             lease_until = NULL,
+             updated_at = now()
+         WHERE id = $1 AND status = 'sending'",
+    )
+    .bind(id)
+    .bind(error)
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
+pub async fn count_failed_and_flagged_orders(pool: &PgPool) -> Result<(u64, u64)> {
+    let row: (i64, i64) = sqlx::query_as(
+        "SELECT
+            COUNT(*) FILTER (WHERE status = 'failed'),
+            COUNT(*) FILTER (WHERE status = 'flagged_for_review')
+         FROM orders",
+    )
+    .fetch_one(pool)
+    .await?;
+
+    Ok((row.0.max(0) as u64, row.1.max(0) as u64))
 }
 
 pub async fn list_notifications(

@@ -493,6 +493,12 @@ impl WebhookVerifier {
 
     fn provider_for(&self, utility_type: &str) -> Result<Arc<dyn UtilityProvider>, ProviderError> {
         match utility_type {
+            "inlomax" => self
+                .inlomax
+                .clone()
+                .map(|client| Arc::new(client) as Arc<dyn UtilityProvider>)
+                .ok_or_else(|| ProviderError::outage("inlomax webhook verifier is not configured")),
+            "vtpass" => Ok(Arc::new(self.vtpass.clone()) as Arc<dyn UtilityProvider>),
             "school_fees" => Err(ProviderError::outage(
                 "remita collections does not accept signed webhooks",
             )),

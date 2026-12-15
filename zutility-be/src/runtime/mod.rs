@@ -53,6 +53,7 @@ pub fn start_background_workers(state: HttpState, config: AppConfig, pool: PgPoo
     start_order_orchestrator(state.clone(), pool.clone());
     start_address_pool_refill(state.clone(), config.clone(), pool.clone());
     start_ops_alert_dispatcher(state.clone(), config.clone(), pool.clone());
+    start_order_email_dispatcher(state.clone(), pool.clone());
     start_secrets_maintenance(state, config, pool);
 }
 
@@ -249,6 +250,13 @@ fn start_order_orchestrator(state: HttpState, pool: PgPool) {
                         }
                     }
 
+                    if let Ok((failed, flagged)) = db::count_failed_and_flagged_orders(&pool).await
+                    {
+                        let metrics = state.observability.metrics();
+                        metrics.set_failed_orders(failed);
+                        metrics.set_flagged_orders(flagged);
+                    }
+
                     // Keep a lag so notes surfaced late by the wallet stay inside the next window.
                     let checkpoint_through =
                         Utc::now() - chrono::Duration::seconds(SCAN_CHECKPOINT_LAG_SECONDS);
@@ -363,6 +371,10 @@ async fn process_order(
         )
         .await?;
         if expired {
+            state
+                .observability
+                .metrics()
+                .record_state_transition(transition.from.as_db(), transition.to.as_db());
             let _ = state
                 .ws_hub
                 .broadcast_event(order.id, &WsOrderEvent::Expired)
@@ -374,7 +386,8 @@ async fn process_order(
                 "Order Expired",
                 &format!("Your {} order has expired.", order.utility_slug),
                 serde_json::json!({ "utility_slug": order.utility_slug }),
-            );
+            )
+            .await;
         }
         return Ok(());
     }
@@ -543,7 +556,8 @@ async fn deliver_expired_gift(
                 "Gift Expired",
                 "Nobody claimed the gift in time, so it was delivered to your backup account.",
                 serde_json::json!({ "gift_id": gift.id, "utility_slug": gift.utility_slug }),
-            );
+            )
+            .await;
         }
         None => {
             let flagged = db::update_order_status_cas(
@@ -564,7 +578,7 @@ async fn deliver_expired_gift(
                     "Gift Needs Attention",
                     "Nobody claimed the gift and no backup account was set. Support will follow up.",
                     serde_json::json!({ "gift_id": gift.id, "utility_slug": order.utility_slug }),
-                );
+                ).await;
             }
         }
     }
@@ -672,7 +686,7 @@ async fn detect_payment_and_progress(
     let order_status = order.status()?;
 
     if order_status == OrderStatus::AwaitingPayment {
-        db::update_order_status_cas(
+        let detected = db::update_order_status_cas(
             pool,
             order.id,
             "awaiting_payment",
@@ -685,6 +699,12 @@ async fn detect_payment_and_progress(
             }),
         )
         .await?;
+        if detected {
+            state
+                .observability
+                .metrics()
+                .record_state_transition("awaiting_payment", "payment_detected");
+        }
         events.push(WsOrderEvent::PaymentDetected {
             confirmations,
             required: u16::try_from(required_confs).unwrap_or(u16::MAX),
@@ -696,13 +716,15 @@ async fn detect_payment_and_progress(
             "Payment Detected",
             &format!("We detected your ZEC payment for {}.", order.utility_slug),
             serde_json::json!({ "utility_slug": order.utility_slug, "confirmations": confirmations }),
-        );
+        ).await;
     }
 
-    events.push(WsOrderEvent::Confirmation {
-        confirmations,
-        required: u16::try_from(required_confs).unwrap_or(u16::MAX),
-    });
+    if confirmations_i32 != order.confirmations {
+        events.push(WsOrderEvent::Confirmation {
+            confirmations,
+            required: u16::try_from(required_confs).unwrap_or(u16::MAX),
+        });
+    }
 
     if confirmations_i32 >= required_confs {
         let threshold = order.zec_amount * Decimal::new(995, 3);
@@ -719,7 +741,7 @@ async fn detect_payment_and_progress(
                     "txids": &txids,
                 }),
             };
-            db::update_order_status_cas_with_remedy(
+            let flagged = db::update_order_status_cas_with_remedy(
                 pool,
                 order.id,
                 "payment_detected",
@@ -733,6 +755,12 @@ async fn detect_payment_and_progress(
                 Some(&remedy),
             )
             .await?;
+            if flagged {
+                state
+                    .observability
+                    .metrics()
+                    .record_state_transition("payment_detected", "flagged_for_review");
+            }
             events.push(WsOrderEvent::Flagged {
                 reason: String::from("underpaid_flagged"),
             });
@@ -746,7 +774,8 @@ async fn detect_payment_and_progress(
                     order.utility_slug
                 ),
                 serde_json::json!({ "utility_slug": order.utility_slug }),
-            );
+            )
+            .await;
         } else {
             let gift = db::find_gift_by_order_id(pool, order.id).await?;
             let hold_for_claim = matches!(
@@ -779,7 +808,7 @@ async fn detect_payment_and_progress(
                     }),
                 });
 
-            db::update_order_status_cas_with_remedy(
+            let confirmed = db::update_order_status_cas_with_remedy(
                 pool,
                 order.id,
                 "payment_detected",
@@ -793,6 +822,12 @@ async fn detect_payment_and_progress(
                 remedy.as_ref(),
             )
             .await?;
+            if confirmed {
+                state
+                    .observability
+                    .metrics()
+                    .record_state_transition("payment_detected", next_status);
+            }
 
             if hold_for_claim {
                 events.push(WsOrderEvent::AwaitingClaim);
@@ -806,7 +841,8 @@ async fn detect_payment_and_progress(
                         order.utility_slug
                     ),
                     serde_json::json!({ "utility_slug": order.utility_slug }),
-                );
+                )
+                .await;
             } else {
                 events.push(WsOrderEvent::PaymentConfirmed { confirmations });
                 notify_order(
@@ -819,7 +855,8 @@ async fn detect_payment_and_progress(
                         order.utility_slug
                     ),
                     serde_json::json!({ "utility_slug": order.utility_slug }),
-                );
+                )
+                .await;
             }
         }
     }
@@ -968,7 +1005,8 @@ async fn dispatch_utility(
             order.utility_slug
         ),
         serde_json::json!({ "utility_slug": order.utility_slug }),
-    );
+    )
+    .await;
 
     let request = purchase_request_for(
         state.secrets.as_deref(),
@@ -1136,7 +1174,8 @@ async fn dispatch_utility(
                     "Order Under Review",
                     "The provider rejected this RRR. Support will follow up.",
                     serde_json::json!({ "utility_slug": order.utility_slug }),
-                );
+                )
+                .await;
             }
         }
         Err(error) if matches!(error.kind, ProviderErrorKind::Permanent) => {
@@ -1245,7 +1284,8 @@ async fn requery_utility_dispatch(
                     "Order Under Review",
                     "The provider has not confirmed this order. Support will follow up.",
                     serde_json::json!({ "utility_slug": order.utility_slug }),
-                );
+                )
+                .await;
             }
         } else if provider_name != DTONE_PROVIDER_NAME
             && Utc::now() - started_at > chrono::Duration::hours(DTONE_RESOLUTION_TIMEOUT_HOURS)
@@ -1296,7 +1336,7 @@ async fn requery_utility_dispatch(
                         order.utility_slug
                     ),
                     serde_json::json!({ "utility_slug": order.utility_slug, "reason": "dispatch_timeout" }),
-                );
+                ).await;
                 let _ = state
                     .ws_hub
                     .broadcast_event(
@@ -1361,7 +1401,7 @@ async fn requery_utility_dispatch(
                     order.utility_slug
                 ),
                 serde_json::json!({ "utility_slug": order.utility_slug, "reason": "dtone_resolution_timeout" }),
-            );
+            ).await;
             let _ = state
                 .ws_hub
                 .broadcast_event(
@@ -1411,7 +1451,7 @@ async fn requery_utility_dispatch(
                         "Order Under Review",
                         "The RRR was paid without our settlement acknowledgement. Support will follow up.",
                         serde_json::json!({ "utility_slug": order.utility_slug }),
-                    );
+                    ).await;
                 }
 
                 return Ok(());
@@ -1450,7 +1490,7 @@ async fn requery_utility_dispatch(
                         "utility_slug": order.utility_slug,
                         "refund_address": order.deposit_address,
                     }),
-                );
+                ).await;
                 let _ = state
                     .ws_hub
                     .broadcast_event(order.id, &WsOrderEvent::Reversed)
@@ -1494,7 +1534,7 @@ async fn broadcast_flagged(state: &HttpState, order_id: Uuid, reason: &str) {
         .await;
 }
 
-fn notify_order(
+async fn notify_order(
     pool: &PgPool,
     order: &db::OrderRow,
     notification_type: &str,
@@ -1502,22 +1542,22 @@ fn notify_order(
     body: &str,
     detail: serde_json::Value,
 ) {
-    let user_id = match order.user_id {
-        Some(uid) => uid,
-        None => return,
+    let Some(user_id) = order.user_id else {
+        return;
     };
-    let pool = pool.clone();
-    let order_id = order.id;
-    let nt = notification_type.to_owned();
-    let t = title.to_owned();
-    let b = body.to_owned();
-    tokio::spawn(async move {
-        if let Err(e) =
-            db::create_notification(&pool, user_id, Some(order_id), &nt, &t, &b, detail).await
-        {
-            tracing::warn!(order_id = %order_id, error = %e, "failed to create notification");
-        }
-    });
+    if let Err(e) = db::create_notification(
+        pool,
+        user_id,
+        Some(order.id),
+        notification_type,
+        title,
+        body,
+        detail,
+    )
+    .await
+    {
+        tracing::warn!(order_id = %order.id, error = %e, "failed to create notification");
+    }
 }
 
 async fn complete_order(
@@ -1527,6 +1567,12 @@ async fn complete_order(
     delivery_token: Option<&str>,
     vtpass_request_id: Option<&str>,
 ) {
+    let previous_status = db::get_order_by_id(pool, order_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|order| order.status)
+        .unwrap_or_default();
     match db::complete_order(
         pool,
         state.secrets.as_deref(),
@@ -1545,6 +1591,13 @@ async fn complete_order(
             tracing::warn!(order_id = %order_id, error = %error, "failed to complete order in db");
             return;
         }
+    }
+
+    if !previous_status.is_empty() {
+        state
+            .observability
+            .metrics()
+            .record_state_transition(&previous_status, "completed");
     }
 
     let _ = state
@@ -1569,7 +1622,8 @@ async fn complete_order(
                 order.utility_slug
             ),
             serde_json::json!({ "utility_slug": order.utility_slug }),
-        );
+        )
+        .await;
     }
 }
 
@@ -1585,6 +1639,12 @@ async fn fail_order_with_remedy(
     remedy: Option<&RemedySpec>,
     attempt_status: &str,
 ) {
+    let previous_status = db::get_order_by_id(pool, order_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|order| order.status)
+        .unwrap_or_default();
     match db::fail_order_with_remedy(pool, order_id, remedy, attempt_status).await {
         Ok(true) => {}
         Ok(false) => {
@@ -1595,6 +1655,13 @@ async fn fail_order_with_remedy(
             tracing::warn!(order_id = %order_id, error = %error, "failed to mark order as failed in db");
             return;
         }
+    }
+
+    if !previous_status.is_empty() {
+        state
+            .observability
+            .metrics()
+            .record_state_transition(&previous_status, "failed");
     }
 
     let _ = state
@@ -1618,7 +1685,8 @@ async fn fail_order_with_remedy(
                 order.utility_slug
             ),
             serde_json::json!({ "utility_slug": order.utility_slug, "reason": reason }),
-        );
+        )
+        .await;
     }
 }
 
@@ -1748,6 +1816,62 @@ fn start_ops_alert_dispatcher(state: HttpState, config: AppConfig, pool: PgPool)
                     Ok(None) => break,
                     Err(error) => {
                         tracing::warn!(error = %error, "failed to claim ops alert");
+                        break;
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn start_order_email_dispatcher(state: HttpState, pool: PgPool) {
+    let Some(email) = state.email_client.clone() else {
+        tracing::warn!("email client is not configured — order emails will stay queued");
+        return;
+    };
+    let jobs = state.observability.jobs();
+
+    tokio::spawn(async move {
+        let mut ticker = interval(Duration::from_secs(15));
+        loop {
+            ticker.tick().await;
+            jobs.mark_alive("order_email_dispatcher");
+
+            if let Err(error) = db::requeue_stale_order_emails(&pool).await {
+                tracing::warn!(error = %error, "failed to requeue stale order emails");
+            }
+
+            loop {
+                match db::claim_order_email(&pool).await {
+                    Ok(Some(mail)) => {
+                        match email
+                            .send_order_email(&mail.to_email, &mail.subject, &mail.body)
+                            .await
+                        {
+                            Ok(()) => {
+                                if let Err(error) = db::mark_order_email_sent(&pool, mail.id).await
+                                {
+                                    tracing::warn!(email_id = %mail.id, error = %error, "failed to mark order email sent");
+                                }
+                            }
+                            Err(error) => {
+                                let message = error.to_string();
+                                if mail.attempts >= 5 {
+                                    tracing::error!(email_id = %mail.id, attempts = mail.attempts, error = %message, "order email failed permanently");
+                                } else {
+                                    tracing::warn!(email_id = %mail.id, attempts = mail.attempts, error = %message, "order email send failed");
+                                }
+                                if let Err(mark_error) =
+                                    db::mark_order_email_failed(&pool, mail.id, &message).await
+                                {
+                                    tracing::warn!(email_id = %mail.id, error = %mark_error, "failed to record order email failure");
+                                }
+                            }
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        tracing::warn!(error = %error, "failed to claim order email");
                         break;
                     }
                 }

@@ -14,10 +14,48 @@ export interface Notification {
   created_at: string
 }
 
+let sharedUnread = 0
+let unreadLoaded = false
+const unreadListeners = new Set<(count: number, loaded: boolean) => void>()
+let unreadTimer: ReturnType<typeof setInterval> | null = null
+
+async function pollUnread() {
+  const result = await apiGet<{ count: number }>("/api/v1/notifications/unread-count").catch(
+    () => null
+  )
+  if (!result) return
+  sharedUnread = result.count
+  unreadLoaded = true
+  unreadListeners.forEach((listener) => listener(sharedUnread, unreadLoaded))
+}
+
+function publishUnread(count: number) {
+  sharedUnread = Math.max(0, count)
+  unreadListeners.forEach((listener) => listener(sharedUnread, unreadLoaded))
+}
+
+function subscribeUnread(listener: (count: number, loaded: boolean) => void) {
+  unreadListeners.add(listener)
+  listener(sharedUnread, unreadLoaded)
+  if (!unreadTimer) {
+    void pollUnread()
+    unreadTimer = setInterval(pollUnread, 30000)
+  }
+  return () => {
+    unreadListeners.delete(listener)
+    if (unreadListeners.size === 0 && unreadTimer) {
+      clearInterval(unreadTimer)
+      unreadTimer = null
+      sharedUnread = 0
+      unreadLoaded = false
+    }
+  }
+}
+
 export function useNotifications() {
   const [notifications, setNotifications] = React.useState<Notification[]>([])
-  const [unreadCount, setUnreadCount] = React.useState(0)
-  const [loading, setLoading] = React.useState(true)
+  const [unreadCount, setUnreadCount] = React.useState(sharedUnread)
+  const [loading, setLoading] = React.useState(!unreadLoaded)
 
   const fetchNotifications = React.useCallback(async () => {
     try {
@@ -32,7 +70,7 @@ export function useNotifications() {
       setNotifications((prev) =>
         prev.map((n) => (n.id === id ? { ...n, read: true } : n))
       )
-      setUnreadCount((prev) => Math.max(0, prev - 1))
+      publishUnread(sharedUnread - 1)
     } catch {}
   }, [])
 
@@ -40,28 +78,15 @@ export function useNotifications() {
     try {
       await apiPost("/api/v1/notifications/mark-all-read", {})
       setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
-      setUnreadCount(0)
+      publishUnread(0)
     } catch {}
   }, [])
 
   React.useEffect(() => {
-    let active = true
-
-    const poll = async () => {
-      const count = await apiGet<{ count: number }>("/api/v1/notifications/unread-count").catch(
-        () => null
-      )
-      if (!active) return
-      if (count) setUnreadCount(count.count)
-      setLoading(false)
-    }
-
-    void poll()
-    const interval = setInterval(poll, 30000)
-    return () => {
-      active = false
-      clearInterval(interval)
-    }
+    return subscribeUnread((count, loaded) => {
+      setUnreadCount(count)
+      setLoading(!loaded)
+    })
   }, [])
 
   return { notifications, unreadCount, loading, markRead, markAllRead, refresh: fetchNotifications }
