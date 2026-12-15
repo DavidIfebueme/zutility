@@ -15,7 +15,8 @@ export interface Notification {
 }
 
 let sharedUnread = 0
-const unreadListeners = new Set<(count: number) => void>()
+let unreadLoaded = false
+const unreadListeners = new Set<(count: number, loaded: boolean) => void>()
 let unreadTimer: ReturnType<typeof setInterval> | null = null
 
 async function pollUnread() {
@@ -24,17 +25,18 @@ async function pollUnread() {
   )
   if (!result) return
   sharedUnread = result.count
-  unreadListeners.forEach((listener) => listener(sharedUnread))
+  unreadLoaded = true
+  unreadListeners.forEach((listener) => listener(sharedUnread, unreadLoaded))
 }
 
 function publishUnread(count: number) {
   sharedUnread = Math.max(0, count)
-  unreadListeners.forEach((listener) => listener(sharedUnread))
+  unreadListeners.forEach((listener) => listener(sharedUnread, unreadLoaded))
 }
 
-function subscribeUnread(listener: (count: number) => void) {
+function subscribeUnread(listener: (count: number, loaded: boolean) => void) {
   unreadListeners.add(listener)
-  listener(sharedUnread)
+  listener(sharedUnread, unreadLoaded)
   if (!unreadTimer) {
     void pollUnread()
     unreadTimer = setInterval(pollUnread, 30000)
@@ -44,6 +46,8 @@ function subscribeUnread(listener: (count: number) => void) {
     if (unreadListeners.size === 0 && unreadTimer) {
       clearInterval(unreadTimer)
       unreadTimer = null
+      sharedUnread = 0
+      unreadLoaded = false
     }
   }
 }
@@ -51,7 +55,7 @@ function subscribeUnread(listener: (count: number) => void) {
 export function useNotifications() {
   const [notifications, setNotifications] = React.useState<Notification[]>([])
   const [unreadCount, setUnreadCount] = React.useState(sharedUnread)
-  const [loading, setLoading] = React.useState(true)
+  const [loading, setLoading] = React.useState(!unreadLoaded)
 
   const fetchNotifications = React.useCallback(async () => {
     try {
@@ -79,9 +83,9 @@ export function useNotifications() {
   }, [])
 
   React.useEffect(() => {
-    return subscribeUnread((count) => {
+    return subscribeUnread((count, loaded) => {
       setUnreadCount(count)
-      setLoading(false)
+      setLoading(!loaded)
     })
   }, [])
 

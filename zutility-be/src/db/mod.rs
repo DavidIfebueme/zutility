@@ -1558,7 +1558,7 @@ pub async fn mark_ops_alert_sent(pool: &PgPool, id: Uuid) -> Result<()> {
     sqlx::query(
         "UPDATE ops_alerts
          SET status = 'sent', sent_at = now(), lease_until = NULL, updated_at = now()
-         WHERE id = $1",
+         WHERE id = $1 AND status = 'sending'",
     )
     .bind(id)
     .execute(pool)
@@ -1581,7 +1581,7 @@ pub async fn mark_ops_alert_failed(pool: &PgPool, id: Uuid, error: &str) -> Resu
              last_error = $2,
              lease_until = NULL,
              updated_at = now()
-         WHERE id = $1",
+         WHERE id = $1 AND status = 'sending'",
     )
     .bind(id)
     .bind(error)
@@ -3636,7 +3636,7 @@ pub async fn create_notification(
              SELECT o.id, $2, u.email, $3, $4
              FROM orders o
              JOIN users u ON u.id = o.user_id
-             WHERE o.id = $1 AND o.user_id IS NOT NULL
+             WHERE o.id = $1 AND o.user_id IS NOT NULL AND u.deleted_at IS NULL
              ON CONFLICT (order_id, email_type) DO NOTHING",
         )
         .bind(order_id)
@@ -3724,7 +3724,7 @@ pub async fn mark_order_email_sent(pool: &PgPool, id: Uuid) -> Result<()> {
     sqlx::query(
         "UPDATE order_emails
          SET status = 'sent', sent_at = now(), lease_until = NULL, updated_at = now()
-         WHERE id = $1",
+         WHERE id = $1 AND status = 'sending'",
     )
     .bind(id)
     .execute(pool)
@@ -3747,7 +3747,7 @@ pub async fn mark_order_email_failed(pool: &PgPool, id: Uuid, error: &str) -> Re
              last_error = $2,
              lease_until = NULL,
              updated_at = now()
-         WHERE id = $1",
+         WHERE id = $1 AND status = 'sending'",
     )
     .bind(id)
     .bind(error)

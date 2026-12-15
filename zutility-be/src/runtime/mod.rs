@@ -1856,7 +1856,11 @@ fn start_order_email_dispatcher(state: HttpState, pool: PgPool) {
                             }
                             Err(error) => {
                                 let message = error.to_string();
-                                tracing::warn!(email_id = %mail.id, attempts = mail.attempts, error = %message, "order email send failed");
+                                if mail.attempts >= 5 {
+                                    tracing::error!(email_id = %mail.id, attempts = mail.attempts, error = %message, "order email failed permanently");
+                                } else {
+                                    tracing::warn!(email_id = %mail.id, attempts = mail.attempts, error = %message, "order email send failed");
+                                }
                                 if let Err(mark_error) =
                                     db::mark_order_email_failed(&pool, mail.id, &message).await
                                 {
