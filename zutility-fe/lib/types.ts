@@ -72,7 +72,6 @@ export interface SealedValidateResponse {
 
 export interface CreateOrderResponse {
   order_id: string
-  order_access_token: string
   deposit_address: string
   zec_amount: string
   expires_at: string

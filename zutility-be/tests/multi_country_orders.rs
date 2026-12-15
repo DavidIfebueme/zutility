@@ -1284,18 +1284,6 @@ async fn a_reversed_order_reports_its_status_through_the_api() {
     };
 
     let order_id = seed_order(&pool, "mc-status", "completed").await;
-    let token = String::from("order-token");
-    let hash = zutility_be::http::auth::hash_order_token(
-        &SecretString::from(String::from("dev_order_token_secret")),
-        &token,
-    )
-    .expect("order token hash");
-    sqlx::query("UPDATE orders SET access_token_hash = $2 WHERE id = $1")
-        .bind(order_id)
-        .bind(&hash)
-        .execute(&pool)
-        .await
-        .expect("store token hash");
 
     assert!(
         db::mark_order_reversed(&pool, order_id, "80000", Some("dtone_reversed"))
@@ -1304,10 +1292,16 @@ async fn a_reversed_order_reports_its_status_through_the_api() {
     );
 
     let session = create_session(&pool).await;
+    sqlx::query("UPDATE orders SET user_id = $2 WHERE id = $1")
+        .bind(order_id)
+        .bind(session.user_id)
+        .execute(&pool)
+        .await
+        .expect("assign order owner");
     let app = support::authed_app(pool.clone(), &session);
     let request = Request::builder()
         .method("GET")
-        .uri(format!("/api/v1/orders/{order_id}?token={token}"))
+        .uri(format!("/api/v1/orders/{order_id}"))
         .body(Body::empty())
         .expect("build request");
     let response = app.oneshot(request).await.expect("response");

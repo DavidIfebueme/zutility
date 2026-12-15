@@ -11,7 +11,7 @@ interface UseOrderStreamReturn {
   isConnected: boolean
 }
 
-export function useOrderStream(orderId: string | null, accessToken: string | null): UseOrderStreamReturn {
+export function useOrderStream(orderId: string | null): UseOrderStreamReturn {
   const [status, setStatus] = useState<OrderStatus>('awaiting_payment')
   const [confirmations, setConfirmations] = useState(0)
   const [latestEvent, setLatestEvent] = useState<OrderStreamEvent | null>(null)
@@ -22,7 +22,7 @@ export function useOrderStream(orderId: string | null, accessToken: string | nul
   const backoffRef = useRef(1000)
 
   useEffect(() => {
-    if (!orderId || !accessToken) {
+    if (!orderId) {
       return
     }
 
@@ -32,7 +32,7 @@ export function useOrderStream(orderId: string | null, accessToken: string | nul
     const connect = () => {
       if (!isMounted || terminal) return
 
-      const wsUrl = `${getWsBaseUrl()}/api/v1/orders/${orderId}/stream?token=${encodeURIComponent(accessToken)}`
+      const wsUrl = `${getWsBaseUrl()}/api/v1/orders/${orderId}/stream`
       const socket = new WebSocket(wsUrl)
       wsRef.current = socket
 
@@ -121,7 +121,7 @@ export function useOrderStream(orderId: string | null, accessToken: string | nul
         clearTimeout(timeout)
       }
     }
-  }, [orderId, accessToken])
+  }, [orderId])
 
   return { status, confirmations, latestEvent, isConnected }
 }

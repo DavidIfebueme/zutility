@@ -200,12 +200,12 @@ export default function GiftsPage() {
               <div className="flex flex-wrap items-center gap-2">
                 {canPay && (
                   <Button asChild size="sm">
-                    <Link href={`/pay/${gift.order_id}?recover=1`}>Pay now</Link>
+                    <Link href={`/pay/${gift.order_id}`}>Pay now</Link>
                   </Button>
                 )}
                 {canOpen && !canPay && (
                   <Button asChild size="sm" variant="secondary">
-                    <Link href={`/pay/${gift.order_id}?recover=1`}>Open</Link>
+                    <Link href={`/pay/${gift.order_id}`}>Open</Link>
                   </Button>
                 )}
                 {canShare && (

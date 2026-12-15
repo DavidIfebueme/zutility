@@ -345,9 +345,8 @@ pub async fn create_gift(
     let claim_window_hours = i32::try_from(payload.claim_window_hours)
         .map_err(|_| ApiError::bad_request("claim window is out of range"))?;
 
-    let order_access_token = generate_token(48);
     let access_token_hash =
-        auth::hash_order_token(&state.order_token_hmac_secret, &order_access_token)
+        auth::hash_order_token(&state.order_token_hmac_secret, &generate_token(48))
             .map_err(internal_err)?;
     let gift_code = generate_gift_code();
     let gift_code_hash =
@@ -451,7 +450,6 @@ pub async fn create_gift(
         claim_window_hours: payload.claim_window_hours,
         order: CreateOrderResponse {
             order_id,
-            order_access_token,
             deposit_address: deposit_address.clone(),
             zec_amount: zec_amount.round_dp(8).to_string(),
             expires_at,

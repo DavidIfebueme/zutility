@@ -46,7 +46,6 @@ Validate returns a masked account name. The legacy GET form is removed.
 | POST | `/api/v1/orders/intent` | short-lived intent for a sealed order |
 | GET | `/api/v1/orders/{id}` | order status, settlement, token, receipt |
 | GET | `/api/v1/orders/history` | the signed-in user's orders |
-| POST | `/api/v1/orders/{id}/access-token` | issue a fresh order access token |
 | POST | `/api/v1/orders/{id}/cancel` | cancel an unpaid order |
 | GET | `/api/v1/orders/{id}/stream` | WebSocket order updates |
 
@@ -106,7 +105,6 @@ Limits: 100,000 naira per gift, 500,000 naira outstanding per sender, a claim wi
 |--------|------|-------------|
 | POST | `/api/v1/webhooks/inlomax` | Inlomax callback |
 | POST | `/api/v1/webhooks/vtpass` | VTPass callback |
-| POST | `/api/v1/webhooks/remita` | Remita callback |
 | POST | `/api/v1/webhooks/dtone` | DT One callback |
 
 ## operations
@@ -117,8 +115,8 @@ The ops routes are not part of the customer API.
 |--------|------|-------------|
 | GET | `/ops/health/live` | liveness |
 | GET | `/ops/health/ready` | database, Zcash, rate and job readiness |
-| GET | `/ops/metrics` | Prometheus metrics |
-| GET | `/ops/alerts` | current alert states |
+| GET | `/ops/metrics` | Prometheus metrics, `x-admin-secret` |
+| GET | `/ops/alerts` | current alert states, `x-admin-secret` |
 | GET | `/ops/openapi.json` | OpenAPI document |
 | GET | `/ops/docs` | API docs UI |
 | GET | `/ops/admin/wallet/balance` | wallet balance, `x-admin-secret` |

@@ -349,12 +349,7 @@ async fn every_money_dto_carries_the_display_block() {
         .get("order_id")
         .and_then(Value::as_str)
         .expect("order id");
-    let token = created
-        .get("order_access_token")
-        .and_then(Value::as_str)
-        .expect("order token");
-
-    let (status, order) = get_json(&app, &format!("/api/v1/orders/{order_id}?token={token}")).await;
+    let (status, order) = get_json(&app, &format!("/api/v1/orders/{order_id}")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(display_currency(&order), Some("XOF"));
     assert_eq!(display_amount(&order), Some(Decimal::from(400)));

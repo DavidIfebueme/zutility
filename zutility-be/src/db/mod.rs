@@ -1936,74 +1936,6 @@ pub async fn store_order_receipt_url(
     Ok(())
 }
 
-pub async fn complete_flagged_school_fee_order(
-    pool: &PgPool,
-    secrets: Option<&Secrets>,
-    order_id: Uuid,
-    delivery_token: Option<&str>,
-    provider_request_id: Option<&str>,
-) -> Result<bool> {
-    let mut tx = begin_tx(pool).await?;
-
-    let current = sqlx::query(
-        "SELECT status, vtpass_request_id FROM orders
-         WHERE id = $1
-           AND status = 'flagged_for_review'
-           AND utility_type = 'school_fees'
-         FOR UPDATE",
-    )
-    .bind(order_id)
-    .fetch_optional(tx.as_mut())
-    .await?;
-
-    let Some(current) = current else {
-        tx.commit().await?;
-        return Ok(false);
-    };
-
-    let from_status: String = current.try_get("status")?;
-    let reference: Option<String> = current.try_get("vtpass_request_id")?;
-    let (token_column, token_secret) = sealed_delivery_token(secrets, order_id, delivery_token)?;
-
-    let rows_affected = sqlx::query(
-        "UPDATE orders
-         SET status = 'completed',
-             delivery_token = COALESCE($2, delivery_token),
-             delivery_token_secret = COALESCE($3, delivery_token_secret),
-             provider_transaction_id = COALESCE($4, provider_transaction_id),
-             completed_at = now()
-         WHERE id = $1 AND status = $5",
-    )
-    .bind(order_id)
-    .bind(token_column)
-    .bind(token_secret)
-    .bind(provider_request_id)
-    .bind(&from_status)
-    .execute(tx.as_mut())
-    .await?
-    .rows_affected();
-
-    if rows_affected > 0 {
-        resolve_attempt_tx(&mut tx, order_id, "accepted", provider_request_id).await?;
-
-        sqlx::query(
-            "INSERT INTO audit_log (order_id, event, old_status, new_status, detail)
-             VALUES ($1, 'order_completed', $2, 'completed', $3)",
-        )
-        .bind(order_id)
-        .bind(&from_status)
-        .bind(serde_json::json!({
-            "reference": reference.or_else(|| provider_request_id.map(str::to_owned)),
-            "has_delivery_token": delivery_token.is_some(),
-        }))
-        .execute(tx.as_mut())
-        .await?;
-    }
-
-    tx.commit().await?;
-    Ok(rows_affected > 0)
-}
-
 pub async fn active_school_fee_order_exists(
     pool: &PgPool,
     service_ref_hmac: &[u8],
@@ -2032,33 +1964,6 @@ pub async fn active_school_fee_order_exists(
     .await?;
 
     Ok(exists)
-}
-
-pub async fn find_school_fee_order_by_rrr(
-    pool: &PgPool,
-    service_ref_hmac: Option<&[u8]>,
-    plaintext_fallback: &str,
-) -> Result<Option<OrderRow>> {
-    let row = sqlx::query(&format!(
-        "SELECT {ORDER_COLUMNS}
-         FROM orders
-         WHERE utility_type = 'school_fees'
-           AND (
-               service_ref_hmac = $1
-               OR (service_ref_hmac IS NULL AND service_ref = $2)
-           )
-           AND status IN (
-               'utility_dispatching', 'completed', 'failed', 'reversed', 'flagged_for_review'
-           )
-         ORDER BY created_at DESC
-         LIMIT 1"
-    ))
-    .bind(service_ref_hmac)
-    .bind(plaintext_fallback)
-    .fetch_optional(pool)
-    .await?;
-
-    row.map(map_order_row).transpose()
 }
 
 pub async fn dispatch_started_at(pool: &PgPool, order_id: Uuid) -> Result<Option<DateTime<Utc>>> {
@@ -2582,20 +2487,6 @@ pub async fn update_order_service_ref(
     .bind(customer_name_secret)
     .execute(pool)
     .await?;
-
-    Ok(())
-}
-
-pub async fn set_order_access_token_hash(
-    pool: &PgPool,
-    order_id: Uuid,
-    access_token_hash: &str,
-) -> Result<()> {
-    sqlx::query("UPDATE orders SET access_token_hash = $2 WHERE id = $1")
-        .bind(order_id)
-        .bind(access_token_hash)
-        .execute(pool)
-        .await?;
 
     Ok(())
 }

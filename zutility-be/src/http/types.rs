@@ -169,7 +169,6 @@ pub struct RevealOrderResponse {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct CreateOrderResponse {
     pub order_id: Uuid,
-    pub order_access_token: String,
     pub deposit_address: String,
     pub zec_amount: String,
     pub expires_at: DateTime<Utc>,
@@ -213,11 +212,6 @@ pub struct CancelOrderResponse {
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct OrderAccessTokenResponse {
-    pub order_access_token: String,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct RateResponse {
     pub zec_ngn: String,
     pub zec_usd: String,
@@ -248,12 +242,6 @@ pub struct UtilityValidateResponse {
     pub product_name: Option<String>,
     pub reference: Option<String>,
     pub display: DisplayMoney,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct OrderTokenQuery {
-    pub token: String,
-    pub currency: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]

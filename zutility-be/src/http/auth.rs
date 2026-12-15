@@ -1,14 +1,16 @@
-use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use argon2::password_hash::{SaltString, rand_core::OsRng};
-use base64::{Engine as _, engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}};
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use chrono::Utc;
 use hmac::{Hmac, Mac};
-use jsonwebtoken::{DecodingKey, EncodingKey, Header, Validation, Algorithm};
+use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use rand::prelude::*;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
-use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -19,13 +21,6 @@ pub fn hash_order_token(secret: &SecretString, token: &str) -> Result<String, St
     mac.update(token.as_bytes());
     let digest = mac.finalize().into_bytes();
     Ok(STANDARD.encode(digest))
-}
-
-pub fn verify_order_token_hash(secret: &SecretString, token: &str, expected_hash: &str) -> bool {
-    match hash_order_token(secret, token) {
-        Ok(computed) => computed.as_bytes().ct_eq(expected_hash.as_bytes()).into(),
-        Err(_) => false,
-    }
 }
 
 pub fn hash_ip(secret: &SecretString, ip: &str) -> Result<String, String> {
@@ -90,10 +85,7 @@ pub fn create_access_jwt(
     .map_err(|e| format!("jwt encoding failed: {e}"))
 }
 
-pub fn verify_access_jwt(
-    token: &str,
-    secret: &SecretString,
-) -> Result<AccessTokenClaims, String> {
+pub fn verify_access_jwt(token: &str, secret: &SecretString) -> Result<AccessTokenClaims, String> {
     let mut validation = Validation::new(Algorithm::HS256);
     validation.validate_exp = true;
 
@@ -129,8 +121,8 @@ pub fn hash_verification_token(token: &str) -> Result<String, String> {
 
 pub fn hash_waitlist_token(secret: &str, token: &str) -> Result<String, String> {
     let key = format!("{secret}:waitlist-email-token");
-    let mut mac = HmacSha256::new_from_slice(key.as_bytes())
-        .map_err(|_| String::from("invalid hmac key"))?;
+    let mut mac =
+        HmacSha256::new_from_slice(key.as_bytes()).map_err(|_| String::from("invalid hmac key"))?;
     mac.update(token.as_bytes());
     let digest = mac.finalize().into_bytes();
     Ok(STANDARD.encode(digest))

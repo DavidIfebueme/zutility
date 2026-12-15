@@ -47,6 +47,7 @@ fn unique_rrr() -> String {
 struct MockRemita {
     processed: Arc<AtomicBool>,
     process_bodies: Arc<std::sync::Mutex<Vec<Value>>>,
+    rrr: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 async fn spawn_remita(state: MockRemita) -> String {
@@ -67,6 +68,9 @@ async fn spawn_remita(state: MockRemita) -> String {
 
     async fn process(State(state): State<MockRemita>, Json(body): Json<Value>) -> Json<Value> {
         state.processed.store(true, Ordering::SeqCst);
+        if let Some(rrr) = body.get("rrr").and_then(Value::as_str) {
+            *state.rrr.lock().unwrap() = Some(rrr.to_owned());
+        }
         state.process_bodies.lock().unwrap().push(body);
         Json(json!({
             "status": "00",
@@ -75,9 +79,23 @@ async fn spawn_remita(state: MockRemita) -> String {
         }))
     }
 
+    async fn query(State(state): State<MockRemita>, AxPath(_key): AxPath<String>) -> Json<Value> {
+        let paid = state.processed.load(Ordering::SeqCst);
+        let rrr = state.rrr.lock().unwrap().clone().unwrap_or_default();
+        Json(json!({
+            "status": "00",
+            "message": "ok",
+            "data": {
+                "rrr": rrr,
+                "status": if paid { "paid" } else { "pending" }
+            }
+        }))
+    }
+
     let app = Router::new()
         .route("/biller/lookup/{rrr}", get(lookup))
         .route("/biller/process", post(process))
+        .route("/biller/query/{key}", get(query))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -156,13 +174,6 @@ async fn order_id_from(body: &Value) -> Uuid {
             .expect("order id"),
     )
     .expect("order id uuid")
-}
-
-fn order_token_from(body: &Value) -> String {
-    body.get("order_access_token")
-        .and_then(Value::as_str)
-        .expect("order access token")
-        .to_owned()
 }
 
 async fn row_json(pool: &PgPool, order_id: Uuid) -> String {
@@ -287,7 +298,6 @@ async fn a_school_fee_order_is_encrypted_at_rest_and_the_guard_uses_the_hmac() {
     let (status, body) = post_json(&app, "/api/v1/orders/create", create_payload(&rrr)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let order_id = order_id_from(&body).await;
-    let order_access_token = order_token_from(&body);
 
     let order = load_order(&pool, order_id).await;
     assert_eq!(order.service_ref, None);
@@ -311,11 +321,7 @@ async fn a_school_fee_order_is_encrypted_at_rest_and_the_guard_uses_the_hmac() {
         Some("an open order already exists for this RRR")
     );
 
-    let (status, body) = get_json(
-        &app,
-        &format!("/api/v1/orders/{order_id}?token={order_access_token}"),
-    )
-    .await;
+    let (status, body) = get_json(&app, &format!("/api/v1/orders/{order_id}")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         body.get("service_ref").and_then(Value::as_str),
@@ -352,7 +358,7 @@ async fn a_legacy_plaintext_row_still_blocks_a_new_school_fee_order() {
 }
 
 #[tokio::test]
-async fn school_fee_create_dispatch_and_webhook_work_end_to_end() {
+async fn school_fee_create_dispatch_and_requery_work_end_to_end() {
     let Some(pool) = pool().await else {
         return;
     };
@@ -363,7 +369,6 @@ async fn school_fee_create_dispatch_and_webhook_work_end_to_end() {
     let (status, body) = post_json(&app, "/api/v1/orders/create", create_payload(&rrr)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let order_id = order_id_from(&body).await;
-    let order_access_token = order_token_from(&body);
 
     sqlx::query("UPDATE orders SET status = 'payment_confirmed' WHERE id = $1")
         .bind(order_id)
@@ -429,13 +434,25 @@ async fn school_fee_create_dispatch_and_webhook_work_end_to_end() {
         .await
         .expect("mark accepted");
 
-    let (status, body) = post_json(
-        &app,
-        "/api/v1/webhooks/remita",
-        json!([{"rrr": rrr, "amount": SETTLEMENT_NGN}]),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    let requery = client
+        .query_transaction("school_fees", &order_id.to_string())
+        .await
+        .expect("school fee requery");
+    assert_eq!(
+        requery.status,
+        zutility_be::integrations::utility_provider::ProviderTxnStatus::Delivered
+    );
+    assert!(
+        db::complete_order(
+            &pool,
+            Some(&secrets),
+            order_id,
+            requery.token.as_deref(),
+            Some(&order_id.to_string()),
+        )
+        .await
+        .expect("complete order")
+    );
 
     let order = load_order(&pool, order_id).await;
     assert_eq!(order.status, "completed");
@@ -454,11 +471,7 @@ async fn school_fee_create_dispatch_and_webhook_work_end_to_end() {
         Some(rrr.as_str())
     );
 
-    let (status, body) = get_json(
-        &app,
-        &format!("/api/v1/orders/{order_id}?token={order_access_token}"),
-    )
-    .await;
+    let (status, body) = get_json(&app, &format!("/api/v1/orders/{order_id}")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         body.get("service_ref").and_then(Value::as_str),

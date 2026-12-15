@@ -48,9 +48,9 @@ use super::{
     types::{
         CancelOrderResponse, CreateIntentRequest, CreateIntentResponse, CreateOrderRequest,
         CreateOrderResponse, CurrencyQuery, DispatchKeyItem, DispatchKeysResponse, DisplayMoney,
-        FxQuoteResponse, MoneyDto, OrderAccessTokenResponse, OrderStatusResponse, OrderTokenQuery,
-        RateResponse, RevealOrderResponse, SealedValidateRequest, SealedValidateResponse,
-        UtilityValidateResponse, UtilityVariationItem, ValidateUtilityRequest,
+        FxQuoteResponse, MoneyDto, OrderStatusResponse, RateResponse, RevealOrderResponse,
+        SealedValidateRequest, SealedValidateResponse, UtilityValidateResponse,
+        UtilityVariationItem, ValidateUtilityRequest,
     },
 };
 
@@ -334,9 +334,8 @@ pub async fn create_order(
     .await?;
 
     state.observability.metrics().increment_order_creations();
-    let order_access_token = generate_token(48);
     let access_token_hash =
-        auth::hash_order_token(&state.order_token_hmac_secret, &order_access_token)
+        auth::hash_order_token(&state.order_token_hmac_secret, &generate_token(48))
             .map_err(internal_err)?;
 
     let rate = state.rate_cache.read().await.clone();
@@ -413,7 +412,6 @@ pub async fn create_order(
 
     Ok(Json(CreateOrderResponse {
         order_id,
-        order_access_token,
         deposit_address: deposit_address.clone(),
         zec_amount: zec_amount.round_dp(8).to_string(),
         expires_at,
@@ -800,9 +798,8 @@ async fn create_sealed_order(
     blob.extend_from_slice(&ciphertext);
     let sealed_aad = intent_aad(&intent);
 
-    let order_access_token = generate_token(48);
     let access_token_hash =
-        auth::hash_order_token(&state.order_token_hmac_secret, &order_access_token)
+        auth::hash_order_token(&state.order_token_hmac_secret, &generate_token(48))
             .map_err(internal_err)?;
     let required_confirmations = if payload.zec_address_type == "shielded" {
         state.required_confs_shielded
@@ -883,7 +880,6 @@ async fn create_sealed_order(
 
     Ok(Json(CreateOrderResponse {
         order_id,
-        order_access_token,
         deposit_address: deposit_address.clone(),
         zec_amount: consumed.zec_amount.round_dp(8).to_string(),
         expires_at: input.expires_at,
@@ -1271,13 +1267,10 @@ async fn enforce_validate_velocity(state: &HttpState, user_id: Uuid) -> Result<(
 #[utoipa::path(
     get,
     path = "/api/v1/orders/{order_id}",
-    params(
-        ("order_id" = Uuid, Path, description = "Order id"),
-        ("token" = String, Query, description = "Order access token")
-    ),
+    params(("order_id" = Uuid, Path, description = "Order id")),
     responses(
         (status = 200, description = "Order status", body = OrderStatusResponse),
-        (status = 403, description = "Invalid order token", body = super::error::ErrorEnvelope),
+        (status = 403, description = "Not the order owner", body = super::error::ErrorEnvelope),
         (status = 404, description = "Order not found", body = super::error::ErrorEnvelope),
         (status = 500, description = "Internal error", body = super::error::ErrorEnvelope)
     )
@@ -1285,7 +1278,7 @@ async fn enforce_validate_velocity(state: &HttpState, user_id: Uuid) -> Result<(
 pub async fn get_order(
     Path(order_id): Path<Uuid>,
     Extension(auth_user): Extension<crate::http::mw::AuthenticatedUser>,
-    Query(query): Query<OrderTokenQuery>,
+    Query(query): Query<CurrencyQuery>,
     State(state): State<HttpState>,
 ) -> Result<Json<OrderStatusResponse>, ApiError> {
     let order = db::get_order_by_id(&state.pool, order_id)
@@ -1294,13 +1287,8 @@ pub async fn get_order(
         .ok_or_else(|| ApiError::not_found("order not found"))?;
 
     let is_owner = order_matches_user(&order, &auth_user);
-    let token_valid = auth::verify_order_token_hash(
-        &state.order_token_hmac_secret,
-        &query.token,
-        &order.access_token_hash,
-    );
 
-    if !is_owner && !token_valid {
+    if !is_owner {
         return Err(ApiError::forbidden("access denied"));
     }
 
@@ -1362,13 +1350,10 @@ pub async fn get_order(
 #[utoipa::path(
     post,
     path = "/api/v1/orders/{order_id}/cancel",
-    params(
-        ("order_id" = Uuid, Path, description = "Order id"),
-        ("token" = String, Query, description = "Order access token")
-    ),
+    params(("order_id" = Uuid, Path, description = "Order id")),
     responses(
         (status = 200, description = "Order cancelled", body = CancelOrderResponse),
-        (status = 403, description = "Invalid order token", body = super::error::ErrorEnvelope),
+        (status = 403, description = "Not the order owner", body = super::error::ErrorEnvelope),
         (status = 404, description = "Order not found", body = super::error::ErrorEnvelope),
         (status = 409, description = "Invalid status for cancel", body = super::error::ErrorEnvelope),
         (status = 500, description = "Internal error", body = super::error::ErrorEnvelope)
@@ -1377,7 +1362,6 @@ pub async fn get_order(
 pub async fn cancel_order(
     Path(order_id): Path<Uuid>,
     Extension(auth_user): Extension<crate::http::mw::AuthenticatedUser>,
-    Query(query): Query<OrderTokenQuery>,
     State(state): State<HttpState>,
 ) -> Result<Json<CancelOrderResponse>, ApiError> {
     let order = db::get_order_by_id(&state.pool, order_id)
@@ -1386,13 +1370,8 @@ pub async fn cancel_order(
         .ok_or_else(|| ApiError::not_found("order not found"))?;
 
     let is_owner = order_matches_user(&order, &auth_user);
-    let token_valid = auth::verify_order_token_hash(
-        &state.order_token_hmac_secret,
-        &query.token,
-        &order.access_token_hash,
-    );
 
-    if !is_owner && !token_valid {
+    if !is_owner {
         return Err(ApiError::forbidden("access denied"));
     }
 
@@ -1425,46 +1404,9 @@ pub async fn cancel_order(
     Ok(Json(CancelOrderResponse { success: true }))
 }
 
-#[utoipa::path(
-    post,
-    path = "/api/v1/orders/{order_id}/access-token",
-    params(("order_id" = Uuid, Path, description = "Order id")),
-    responses(
-        (status = 200, description = "Fresh order access token", body = OrderAccessTokenResponse),
-        (status = 403, description = "Not the order owner", body = super::error::ErrorEnvelope),
-        (status = 404, description = "Order not found", body = super::error::ErrorEnvelope)
-    )
-)]
-pub async fn rotate_order_access_token(
-    Path(order_id): Path<Uuid>,
-    Extension(auth_user): Extension<crate::http::mw::AuthenticatedUser>,
-    State(state): State<HttpState>,
-) -> Result<Json<OrderAccessTokenResponse>, ApiError> {
-    let order = db::get_order_by_id(&state.pool, order_id)
-        .await
-        .map_err(internal_err)?
-        .ok_or_else(|| ApiError::not_found("order not found"))?;
-
-    if !order_matches_user(&order, &auth_user) {
-        return Err(ApiError::forbidden("access denied"));
-    }
-
-    let order_access_token = generate_token(48);
-    let access_token_hash =
-        auth::hash_order_token(&state.order_token_hmac_secret, &order_access_token)
-            .map_err(internal_err)?;
-
-    db::set_order_access_token_hash(&state.pool, order_id, &access_token_hash)
-        .await
-        .map_err(internal_err)?;
-
-    Ok(Json(OrderAccessTokenResponse { order_access_token }))
-}
-
 pub async fn stream_order(
     Path(order_id): Path<Uuid>,
     Extension(auth_user): Extension<crate::http::mw::AuthenticatedUser>,
-    Query(query): Query<OrderTokenQuery>,
     State(state): State<HttpState>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
@@ -1474,13 +1416,8 @@ pub async fn stream_order(
         .ok_or_else(|| ApiError::not_found("order not found"))?;
 
     let is_owner = order_matches_user(&order, &auth_user);
-    let token_valid = auth::verify_order_token_hash(
-        &state.order_token_hmac_secret,
-        &query.token,
-        &order.access_token_hash,
-    );
 
-    if !is_owner && !token_valid {
+    if !is_owner {
         return Err(ApiError::forbidden("access denied"));
     }
 
@@ -1732,8 +1669,6 @@ pub async fn list_utility_variations(
     Ok(Json(Vec::new()))
 }
 
-const MAX_REMITA_NOTIFICATIONS: usize = 10;
-
 fn validate_create_order_payload(payload: &CreateOrderRequest) -> Result<(), ApiError> {
     if payload.utility_type.trim().is_empty() {
         return Err(ApiError::bad_request("utility_type is required"));
@@ -1951,14 +1886,6 @@ fn remita_lookup_error(error: ProviderError) -> ApiError {
             tracing::error!(detail = %error.message, "remita lookup failed");
             ApiError::service_unavailable("School fees are temporarily unavailable.")
         }
-    }
-}
-
-fn decimal_from_json(value: &serde_json::Value) -> Option<Decimal> {
-    match value {
-        serde_json::Value::Number(number) => number.to_string().parse::<Decimal>().ok(),
-        serde_json::Value::String(text) => text.trim().parse::<Decimal>().ok(),
-        _ => None,
     }
 }
 
@@ -2428,181 +2355,6 @@ fn webhook_transition(
     })
 }
 
-pub async fn webhook_remita(
-    State(state): State<HttpState>,
-    body: axum::body::Bytes,
-) -> Result<StatusCode, ApiError> {
-    let payload: serde_json::Value = serde_json::from_slice(&body)
-        .map_err(|error| ApiError::bad_request(format!("invalid remita webhook body: {error}")))?;
-
-    for notification in remita_notifications(payload) {
-        let Some(rrr) = notification.get("rrr").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-
-        let hmac = state
-            .secrets
-            .as_deref()
-            .map(|secrets| secrets.blind_index(rrr).to_vec());
-        let Some(order) = db::find_school_fee_order_by_rrr(&state.pool, hmac.as_deref(), rrr)
-            .await
-            .map_err(internal_err)?
-        else {
-            tracing::warn!("remita webhook rrr does not match any school fee order");
-            continue;
-        };
-
-        if order.utility_type != "school_fees" {
-            tracing::warn!(order_id = %order.id, "remita webhook matched a non school fees order");
-            continue;
-        }
-
-        let expected_amount = order
-            .settlement
-            .map(|settlement| settlement.amount())
-            .unwrap_or_else(|| Decimal::from(order.amount_ngn));
-
-        if let Some(claimed_amount) = notification.get("amount").and_then(decimal_from_json)
-            && claimed_amount != expected_amount
-        {
-            tracing::warn!(
-                order_id = %order.id,
-                claimed_amount = %claimed_amount,
-                expected_amount = %expected_amount,
-                "remita webhook amount does not match the order"
-            );
-            continue;
-        }
-
-        let Some(client) = state.dispatch_client.as_ref() else {
-            continue;
-        };
-
-        let result = match client.requery("school_fees", rrr).await {
-            Ok(result) => result,
-            Err(error) => {
-                tracing::warn!(order_id = %order.id, error = %error, "remita webhook lookup failed");
-                continue;
-            }
-        };
-
-        if result.status != ProviderTxnStatus::Delivered {
-            continue;
-        }
-
-        let token = result.token.as_deref();
-
-        let accepted = order
-            .metadata
-            .get("provider_accepted")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
-
-        if !accepted {
-            let flagged = db::update_order_status_cas(
-                &state.pool,
-                order.id,
-                "utility_dispatching",
-                "flagged_for_review",
-                "provider_paid_without_acceptance",
-                serde_json::json!({ "source": "webhook" }),
-            )
-            .await
-            .map_err(internal_err)?;
-
-            if flagged {
-                tracing::error!(order_id = %order.id, "RRR paid without an accepted process call, flagged");
-                let _ = state
-                    .ws_hub
-                    .broadcast_event(
-                        order.id,
-                        &WsOrderEvent::Flagged {
-                            reason: String::from("provider_paid_without_acceptance"),
-                        },
-                    )
-                    .await;
-            }
-
-            continue;
-        }
-
-        let completed = if order.status == "flagged_for_review" {
-            db::complete_flagged_school_fee_order(
-                &state.pool,
-                state.secrets.as_deref(),
-                order.id,
-                token,
-                None,
-            )
-            .await
-            .map_err(internal_err)?
-        } else {
-            db::complete_order(&state.pool, state.secrets.as_deref(), order.id, token, None)
-                .await
-                .map_err(internal_err)?
-        };
-
-        if !completed {
-            continue;
-        }
-
-        let _ = state
-            .ws_hub
-            .broadcast_event(
-                order.id,
-                &WsOrderEvent::Completed {
-                    delivery_token: token.map(str::to_owned),
-                    reference: order.id.to_string(),
-                },
-            )
-            .await;
-
-        if let Some(user_id) = order.user_id {
-            let _ = db::create_notification(
-                &state.pool,
-                user_id,
-                Some(order.id),
-                "order_completed",
-                "Order Completed",
-                "Your school fees payment was delivered.",
-                serde_json::json!({ "utility_slug": order.utility_slug }),
-            )
-            .await;
-        }
-    }
-
-    Ok(StatusCode::OK)
-}
-
-fn remita_notifications(payload: serde_json::Value) -> Vec<serde_json::Value> {
-    let items = match payload {
-        serde_json::Value::Array(items) => items,
-        serde_json::Value::Object(_) => vec![payload],
-        _ => Vec::new(),
-    };
-
-    let mut seen = std::collections::HashSet::new();
-    let mut notifications = Vec::new();
-
-    for item in items {
-        let Some(rrr) = item.get("rrr").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-
-        if !is_rrr(rrr) || !seen.insert(rrr.to_owned()) {
-            continue;
-        }
-
-        notifications.push(item);
-
-        if notifications.len() == MAX_REMITA_NOTIFICATIONS {
-            break;
-        }
-    }
-
-    notifications
-}
-
 pub(crate) fn slug_to_utility_type(slug: &str) -> String {
     match slug {
         "mtn" | "airtel" | "glo" | "9mobile" => String::from("airtime"),
@@ -2761,47 +2513,6 @@ mod tests {
             validate_create_order_payload(&request),
             Err(ApiError::BadRequest(_))
         ));
-    }
-
-    #[test]
-    fn parses_remita_webhook_array_and_object() {
-        let array = serde_json::json!([
-            {"rrr": "171523991694"},
-            {"rrr": "141523991664"}
-        ]);
-        assert_eq!(remita_notifications(array).len(), 2);
-
-        let object = serde_json::json!({"rrr": "171523991694"});
-        assert_eq!(remita_notifications(object).len(), 1);
-
-        assert!(remita_notifications(serde_json::json!("text")).is_empty());
-    }
-
-    #[test]
-    fn drops_malformed_and_repeated_remita_notifications() {
-        let notifications = serde_json::json!([
-            {"rrr": "171523991694"},
-            {"rrr": "171523991694"},
-            {"rrr": "17152399169"},
-            {"rrr": "../../admin"},
-            {"amount": 1000},
-            {"rrr": "141523991664"}
-        ]);
-
-        let parsed = remita_notifications(notifications);
-        assert_eq!(parsed.len(), 2);
-    }
-
-    #[test]
-    fn caps_remita_notification_batch() {
-        let items: Vec<serde_json::Value> = (0..50)
-            .map(|index| serde_json::json!({ "rrr": format!("{:012}", index) }))
-            .collect();
-
-        assert_eq!(
-            remita_notifications(serde_json::Value::Array(items)).len(),
-            MAX_REMITA_NOTIFICATIONS
-        );
     }
 
     #[test]

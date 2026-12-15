@@ -14,7 +14,7 @@ import { ConfirmationProgress } from "@/components/ui/confirmation-progress"
 import { useOrderStore } from "@/store/order"
 import { useAuthStore } from "@/store/auth"
 import { useOrderStream } from "@/lib/hooks/useOrderStream"
-import { apiGet, apiPost } from "@/lib/api"
+import { apiGet } from "@/lib/api"
 import { cn, formatZEC } from "@/lib/utils"
 import { formatAmount, formatDisplay, isCurrencyCode } from "@/lib/currency"
 import { getStatusMeta, isClosed as isClosedStatus, STATUS_TONE_CLASS } from "@/lib/order-status"
@@ -105,10 +105,9 @@ function formatSettlement(settlement: SettlementCurrency | null): string | null 
   return `${settlement.amount} ${settlement.currency}`
 }
 
-function fromStatus(status: OrderStatusResponse, token: string): CreateOrderResponse {
+function fromStatus(status: OrderStatusResponse): CreateOrderResponse {
   return {
     order_id: status.order_id,
-    order_access_token: token,
     deposit_address: status.deposit_address,
     zec_amount: status.zec_amount,
     expires_at: status.expires_at,
@@ -164,55 +163,27 @@ function OrderPageContent() {
 
   const giftCode = searchParams.get("gift")
   const giftPath = giftCode ? `/gift/${giftCode}` : null
-  const tokenParam = searchParams.get("token")
-  const recoverParam = searchParams.get("recover")
-
   React.useEffect(() => {
     if (isCurrentOrder || recoveredOrder || requestedOrder.current || !orderId) return
 
-    const token = tokenParam
-    const recover = recoverParam
-
-    if (token) {
-      requestedOrder.current = true
-      apiGet<OrderStatusResponse>(`/api/v1/orders/${orderId}?token=${encodeURIComponent(token)}`)
-        .then((status) => {
-          setRecoveredToken(status.delivery_token)
-          setOrderSnapshot(status)
-          setRecoveredOrder(fromStatus(status, token))
-        })
-        .catch(() => {
-          requestedOrder.current = false
-          toast.error("Could not load the order")
-        })
-      return
-    }
-
-    if (recover && user) {
-      requestedOrder.current = true
-      apiPost<{ order_access_token: string }>(`/api/v1/orders/${orderId}/access-token`, {})
-        .then(async ({ order_access_token }) => {
-          const status = await apiGet<OrderStatusResponse>(
-            `/api/v1/orders/${orderId}?token=${encodeURIComponent(order_access_token)}`
-          )
-          setRecoveredToken(status.delivery_token)
-          setOrderSnapshot(status)
-          setRecoveredOrder(fromStatus(status, order_access_token))
-        })
-        .catch(() => {
-          requestedOrder.current = false
-          toast.error("Could not load the order")
-        })
-    }
-  }, [isCurrentOrder, recoveredOrder, orderId, tokenParam, recoverParam, user])
+    requestedOrder.current = true
+    apiGet<OrderStatusResponse>(`/api/v1/orders/${orderId}`)
+      .then((status) => {
+        setRecoveredToken(status.delivery_token)
+        setOrderSnapshot(status)
+        setRecoveredOrder(fromStatus(status))
+      })
+      .catch(() => {
+        requestedOrder.current = false
+        toast.error("Could not load the order")
+      })
+  }, [isCurrentOrder, recoveredOrder, orderId])
 
   React.useEffect(() => {
     if (!isCurrentOrder || !activeOrder || !orderId) return
 
     let cancelled = false
-    apiGet<OrderStatusResponse>(
-      `/api/v1/orders/${orderId}?token=${encodeURIComponent(activeOrder.order_access_token)}`
-    )
+    apiGet<OrderStatusResponse>(`/api/v1/orders/${orderId}`)
       .then((status) => {
         if (!cancelled) setOrderSnapshot(status)
       })
@@ -228,7 +199,7 @@ function OrderPageContent() {
     confirmations: streamConfirmations,
     latestEvent,
     isConnected,
-  } = useOrderStream(order ? orderId : null, order ? order.order_access_token : null)
+  } = useOrderStream(order ? orderId : null)
 
   const status: OrderStatus = latestEvent
     ? streamStatus
@@ -242,9 +213,7 @@ function OrderPageContent() {
     if (!order || !latestEvent) return
     if (!["completed", "failed", "reversed", "flagged"].includes(latestEvent.event)) return
     let cancelled = false
-    apiGet<OrderStatusResponse>(
-      `/api/v1/orders/${orderId}?token=${encodeURIComponent(order.order_access_token)}`
-    )
+    apiGet<OrderStatusResponse>(`/api/v1/orders/${orderId}`)
       .then((next) => {
         if (!cancelled) setOrderSnapshot(next)
       })

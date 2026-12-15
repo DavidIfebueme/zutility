@@ -127,7 +127,7 @@ export default function HistoryPage() {
                   >
                     <td className="px-4 py-3">
                       <Link
-                        href={`/pay/${order.order_id}?recover=1`}
+                        href={`/pay/${order.order_id}`}
                         className="text-[13px] text-ink hover:underline"
                       >
                         {order.utility_slug}
