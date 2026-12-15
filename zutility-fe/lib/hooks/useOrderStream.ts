@@ -11,12 +11,25 @@ interface UseOrderStreamReturn {
   isConnected: boolean
 }
 
+interface StreamState {
+  orderId: string | null
+  status: OrderStatus
+  confirmations: number
+  latestEvent: OrderStreamEvent | null
+  isConnected: boolean
+}
+
+const INITIAL_STATE: StreamState = {
+  orderId: null,
+  status: 'awaiting_payment',
+  confirmations: 0,
+  latestEvent: null,
+  isConnected: false,
+}
+
 export function useOrderStream(orderId: string | null): UseOrderStreamReturn {
-  const [status, setStatus] = useState<OrderStatus>('awaiting_payment')
-  const [confirmations, setConfirmations] = useState(0)
-  const [latestEvent, setLatestEvent] = useState<OrderStreamEvent | null>(null)
-  const [isConnected, setIsConnected] = useState(false)
-  
+  const [stream, setStream] = useState<StreamState>(INITIAL_STATE)
+
   const wsRef = useRef<WebSocket | null>(null)
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null)
   const backoffRef = useRef(1000)
@@ -26,6 +39,7 @@ export function useOrderStream(orderId: string | null): UseOrderStreamReturn {
       return
     }
 
+    backoffRef.current = 1000
     let isMounted = true
     let terminal = false
 
@@ -38,7 +52,7 @@ export function useOrderStream(orderId: string | null): UseOrderStreamReturn {
 
       socket.onopen = () => {
         if (!isMounted) return
-        setIsConnected(true)
+        setStream((current) => ({ ...current, orderId, isConnected: true }))
         backoffRef.current = 1000
       }
 
@@ -46,52 +60,50 @@ export function useOrderStream(orderId: string | null): UseOrderStreamReturn {
         if (!isMounted) return
         try {
           const event = JSON.parse(message.data) as OrderStreamEvent
-          setLatestEvent(event)
+          const update = (patch: Partial<StreamState>) => {
+            setStream((current) => ({ ...current, orderId, latestEvent: event, ...patch }))
+          }
 
-          if (event.event === 'payment_detected') {
-            setStatus('payment_detected')
-            setConfirmations(event.confirmations)
-          } else if (event.event === 'confirmation') {
-            setStatus('payment_detected')
-            setConfirmations(event.confirmations)
+          if (event.event === 'payment_detected' || event.event === 'confirmation') {
+            update({ status: 'payment_detected', confirmations: event.confirmations })
           } else if (event.event === 'payment_confirmed') {
-            setStatus('payment_confirmed')
-            setConfirmations(event.confirmations)
+            update({ status: 'payment_confirmed', confirmations: event.confirmations })
           } else if (event.event === 'awaiting_claim') {
-            setStatus('awaiting_claim')
+            update({ status: 'awaiting_claim' })
           } else if (event.event === 'dispatching') {
-            setStatus('utility_dispatching')
+            update({ status: 'utility_dispatching' })
           } else if (event.event === 'completed') {
-            setStatus('completed')
+            update({ status: 'completed', isConnected: false })
+            terminal = true
+            socket.close()
           } else if (event.event === 'expired') {
-            setStatus('expired')
-            setIsConnected(false)
+            update({ status: 'expired', isConnected: false })
             terminal = true
             socket.close()
           } else if (event.event === 'failed') {
-            setStatus('failed')
+            update({ status: 'failed', isConnected: false })
+            terminal = true
+            socket.close()
           } else if (event.event === 'flagged') {
-            setStatus('flagged_for_review')
+            update({ status: 'flagged_for_review' })
           } else if (event.event === 'cancelled') {
-            setStatus('cancelled')
-            setIsConnected(false)
+            update({ status: 'cancelled', isConnected: false })
             terminal = true
             socket.close()
           } else if (event.event === 'reversed') {
-            setStatus('reversed')
-            setIsConnected(false)
+            update({ status: 'reversed', isConnected: false })
             terminal = true
             socket.close()
           }
         } catch {
-          setIsConnected(false)
+          setStream((current) => ({ ...current, orderId, isConnected: false }))
           socket.close()
         }
       }
 
       socket.onclose = () => {
         if (!isMounted) return
-        setIsConnected(false)
+        setStream((current) => ({ ...current, orderId, isConnected: false }))
         wsRef.current = null
 
         if (terminal) return
@@ -103,7 +115,7 @@ export function useOrderStream(orderId: string | null): UseOrderStreamReturn {
 
       socket.onerror = () => {
         if (!isMounted) return
-        setIsConnected(false)
+        setStream((current) => ({ ...current, orderId, isConnected: false }))
       }
     }
 
@@ -123,5 +135,19 @@ export function useOrderStream(orderId: string | null): UseOrderStreamReturn {
     }
   }, [orderId])
 
-  return { status, confirmations, latestEvent, isConnected }
+  if (!orderId || stream.orderId !== orderId) {
+    return {
+      status: INITIAL_STATE.status,
+      confirmations: INITIAL_STATE.confirmations,
+      latestEvent: INITIAL_STATE.latestEvent,
+      isConnected: INITIAL_STATE.isConnected,
+    }
+  }
+
+  return {
+    status: stream.status,
+    confirmations: stream.confirmations,
+    latestEvent: stream.latestEvent,
+    isConnected: stream.isConnected,
+  }
 }

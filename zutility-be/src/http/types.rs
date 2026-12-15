@@ -99,6 +99,8 @@ pub struct CreateOrderRequest {
     pub masked_ref: Option<String>,
     pub masked_name: Option<String>,
     pub attestation: Option<String>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
 }
 
 fn default_address_type() -> String {

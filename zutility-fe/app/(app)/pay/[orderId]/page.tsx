@@ -14,7 +14,7 @@ import { ConfirmationProgress } from "@/components/ui/confirmation-progress"
 import { useOrderStore } from "@/store/order"
 import { useAuthStore } from "@/store/auth"
 import { useOrderStream } from "@/lib/hooks/useOrderStream"
-import { apiGet } from "@/lib/api"
+import { apiGet, ApiRequestError } from "@/lib/api"
 import { cn, formatZEC } from "@/lib/utils"
 import { formatAmount, formatDisplay, isCurrencyCode } from "@/lib/currency"
 import { getStatusMeta, isClosed as isClosedStatus, STATUS_TONE_CLASS } from "@/lib/order-status"
@@ -150,6 +150,19 @@ function OrderPageContent() {
   const [orderSnapshot, setOrderSnapshot] = React.useState<OrderStatusResponse | null>(null)
   const [catalogue, setCatalogue] = React.useState<CatalogueResponse | null>(null)
   const requestedOrder = React.useRef(false)
+  const [expiredForOrder, setExpiredForOrder] = React.useState<string | null>(null)
+  const [recoveryError, setRecoveryError] = React.useState(false)
+  const [notFound, setNotFound] = React.useState(false)
+  const [recoveryAttempt, setRecoveryAttempt] = React.useState(0)
+
+  const expiredLocally = expiredForOrder === orderId
+
+  const refreshSnapshot = React.useCallback(() => {
+    if (!orderId) return
+    apiGet<OrderStatusResponse>(`/api/v1/orders/${orderId}`)
+      .then((next) => setOrderSnapshot(next))
+      .catch(() => {})
+  }, [orderId])
 
   React.useEffect(() => {
     apiGet<CatalogueResponse>("/api/v1/catalogue")
@@ -167,17 +180,23 @@ function OrderPageContent() {
     if (isCurrentOrder || recoveredOrder || requestedOrder.current || !orderId) return
 
     requestedOrder.current = true
+    setRecoveryError(false)
+    setNotFound(false)
     apiGet<OrderStatusResponse>(`/api/v1/orders/${orderId}`)
       .then((status) => {
         setRecoveredToken(status.delivery_token)
         setOrderSnapshot(status)
         setRecoveredOrder(fromStatus(status))
       })
-      .catch(() => {
+      .catch((error) => {
         requestedOrder.current = false
-        toast.error("Could not load the order")
+        if (error instanceof ApiRequestError && error.status === 404) {
+          setNotFound(true)
+        } else {
+          setRecoveryError(true)
+        }
       })
-  }, [isCurrentOrder, recoveredOrder, orderId])
+  }, [isCurrentOrder, recoveredOrder, orderId, recoveryAttempt])
 
   React.useEffect(() => {
     if (!isCurrentOrder || !activeOrder || !orderId) return
@@ -201,9 +220,11 @@ function OrderPageContent() {
     isConnected,
   } = useOrderStream(order ? orderId : null)
 
-  const status: OrderStatus = latestEvent
+  const baseStatus: OrderStatus = latestEvent
     ? streamStatus
     : currentSnapshot?.status ?? streamStatus
+  const status: OrderStatus =
+    baseStatus === "awaiting_payment" && expiredLocally ? "expired" : baseStatus
   const confirmations = latestEvent
     ? streamConfirmations
     : currentSnapshot?.confirmations ?? streamConfirmations
@@ -212,29 +233,60 @@ function OrderPageContent() {
   React.useEffect(() => {
     if (!order || !latestEvent) return
     if (!["completed", "failed", "reversed", "flagged"].includes(latestEvent.event)) return
-    let cancelled = false
-    apiGet<OrderStatusResponse>(`/api/v1/orders/${orderId}`)
-      .then((next) => {
-        if (!cancelled) setOrderSnapshot(next)
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
-    }
-  }, [latestEvent, order, orderId])
+    refreshSnapshot()
+  }, [latestEvent, order, refreshSnapshot])
+
+  React.useEffect(() => {
+    if (!order || isConnected) return
+    if (isClosedStatus(status)) return
+    const timer = window.setInterval(refreshSnapshot, 8000)
+    return () => window.clearInterval(timer)
+  }, [order, isConnected, status, refreshSnapshot])
 
   if (!order) {
+    if (notFound) {
+      return (
+        <div className="flex flex-col items-center py-24 text-center">
+          <AlertTriangle className="h-6 w-6 text-rust" strokeWidth={1.6} />
+          <h2 className="mt-4 text-2xl text-ink">Order not found</h2>
+          <p className="mt-2 max-w-sm text-[13px] text-muted">
+            This order does not exist, or your account does not have access to it. Open it from
+            your order history.
+          </p>
+          <Button className="mt-6" onClick={() => router.push("/dashboard")}>
+            Back to overview
+          </Button>
+        </div>
+      )
+    }
+    if (recoveryError) {
+      return (
+        <div className="flex flex-col items-center py-24 text-center">
+          <AlertTriangle className="h-6 w-6 text-rust" strokeWidth={1.6} />
+          <h2 className="mt-4 text-2xl text-ink">Could not load the order</h2>
+          <p className="mt-2 max-w-sm text-[13px] text-muted">
+            Check your connection and try again. The order has not changed.
+          </p>
+          <div className="mt-6 flex gap-2">
+            <Button
+              onClick={() => {
+                requestedOrder.current = false
+                setRecoveryAttempt((attempt) => attempt + 1)
+              }}
+            >
+              Try again
+            </Button>
+            <Button variant="ghost" onClick={() => router.push("/dashboard")}>
+              Back to overview
+            </Button>
+          </div>
+        </div>
+      )
+    }
     return (
       <div className="flex flex-col items-center py-24 text-center">
-        <AlertTriangle className="h-6 w-6 text-rust" strokeWidth={1.6} />
-        <h2 className="mt-4 text-2xl text-ink">Order not found</h2>
-        <p className="mt-2 max-w-sm text-[13px] text-muted">
-          This order does not exist, or this browser does not have access to it. Open it from the
-          link you were given, or from your order history.
-        </p>
-        <Button className="mt-6" onClick={() => router.push("/dashboard")}>
-          Back to overview
-        </Button>
+        <Loader2 className="h-5 w-5 animate-spin text-muted" />
+        <p className="mt-3 text-[13px] text-muted">Loading order…</p>
       </div>
     )
   }
@@ -309,6 +361,8 @@ function OrderPageContent() {
     )
 
   const handleExpire = () => {
+    setExpiredForOrder(orderId)
+    refreshSnapshot()
     if (status === "awaiting_payment") {
       toast.error("The order expired")
     }

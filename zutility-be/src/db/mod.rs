@@ -3168,6 +3168,39 @@ pub async fn set_order_user_id_tx(
     Ok(())
 }
 
+pub async fn find_order_by_idempotency_key(
+    pool: &PgPool,
+    user_id: Uuid,
+    key: &str,
+) -> Result<Option<OrderRow>> {
+    let row = sqlx::query(&format!(
+        "SELECT {ORDER_COLUMNS}
+         FROM orders
+         WHERE user_id = $1 AND idempotency_key = $2
+         LIMIT 1"
+    ))
+    .bind(user_id)
+    .bind(key)
+    .fetch_optional(pool)
+    .await?;
+
+    row.map(map_order_row).transpose()
+}
+
+pub async fn set_order_idempotency_key_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    order_id: Uuid,
+    key: &str,
+) -> Result<()> {
+    sqlx::query("UPDATE orders SET idempotency_key = $2 WHERE id = $1")
+        .bind(order_id)
+        .bind(key)
+        .execute(tx.as_mut())
+        .await?;
+
+    Ok(())
+}
+
 fn map_user_row(row: sqlx::postgres::PgRow) -> Result<UserRow> {
     Ok(UserRow {
         id: row.try_get("id")?,

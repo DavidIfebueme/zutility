@@ -130,6 +130,16 @@ function refreshSession(): Promise<RefreshOutcome> {
   return refreshInFlight
 }
 
+export class ApiRequestError extends Error {
+  status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = "ApiRequestError"
+    this.status = status
+  }
+}
+
 export function getApiBaseUrl(): string {
   return apiBase
 }
@@ -209,7 +219,7 @@ async function handleResponse<T>(response: Response, originalRequest: () => Prom
     } catch {
       message = `Request failed with status ${response.status}`
     }
-    throw new Error(message)
+    throw new ApiRequestError(message, response.status)
   }
 
   if (response.status === 204 || response.status === 205) {

@@ -107,6 +107,31 @@ function formatMoney(amount: string, currency: string): string {
   return `${amount} ${currency}`
 }
 
+function newIdempotencyNonce(): string {
+  const raw =
+    typeof crypto !== "undefined" && "randomUUID" in crypto
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+  return raw.replace(/[^a-zA-Z0-9]/g, "").slice(0, 24)
+}
+
+async function orderIdempotencyKey(nonce: string, logical: string): Promise<string> {
+  const data = new TextEncoder().encode(`${nonce}:${logical}`)
+  if (typeof crypto !== "undefined" && crypto.subtle) {
+    const digest = await crypto.subtle.digest("SHA-256", data)
+    const hex = Array.from(new Uint8Array(digest))
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("")
+    return `${nonce}-${hex.slice(0, 32)}`
+  }
+  let hash = 2166136261
+  for (const byte of data) {
+    hash ^= byte
+    hash = Math.imul(hash, 16777619) >>> 0
+  }
+  return `${nonce}-${hash.toString(16).padStart(8, "0")}`
+}
+
 export default function PayPage() {
   const router = useRouter()
   const { setActiveOrder } = useOrderStore()
@@ -130,6 +155,8 @@ export default function PayPage() {
   const [validating, setValidating] = React.useState(false)
   const [validated, setValidated] = React.useState<UtilityValidateResponse | null>(null)
   const [isLoading, setIsLoading] = React.useState(false)
+  const submittingRef = React.useRef(false)
+  const idempotencyNonceRef = React.useRef("")
   const [isGift, setIsGift] = React.useState(false)
   const [giftMessage, setGiftMessage] = React.useState("")
   const [giftFallbackRef, setGiftFallbackRef] = React.useState("")
@@ -372,6 +399,8 @@ export default function PayPage() {
         .filter(([, value]) => value.length > 0)
     )
 
+    if (submittingRef.current) return
+    submittingRef.current = true
     setIsLoading(true)
     try {
       if (isGift) {
@@ -403,6 +432,20 @@ export default function PayPage() {
         settlement: { currency: product.currency, amount },
         inputs: trimmedInputs,
       })
+
+      if (!idempotencyNonceRef.current) idempotencyNonceRef.current = newIdempotencyNonce()
+      const idempotencyKey = await orderIdempotencyKey(
+        idempotencyNonceRef.current,
+        JSON.stringify({
+          product_id: product.id,
+          country_iso2: country.iso2,
+          variation_code: variationCode ?? null,
+          amount,
+          currency: product.currency,
+          reference,
+          inputs: trimmedInputs,
+        })
+      )
 
       if (product.sealed_dispatch) {
         if (!user?.id) {
@@ -466,6 +509,7 @@ export default function PayPage() {
           masked_name: validation.masked_name ?? undefined,
           attestation: validation.attestation,
           zec_address_type: "shielded",
+          idempotency_key: idempotencyKey,
         })
         setActiveOrder(sealedOrder, user.id)
         toast.success("Order created")
@@ -473,7 +517,10 @@ export default function PayPage() {
         return
       }
 
-      const order = await apiPost<CreateOrderResponse>("/api/v1/orders/create", payload)
+      const order = await apiPost<CreateOrderResponse>("/api/v1/orders/create", {
+        ...payload,
+        idempotency_key: idempotencyKey,
+      })
       setActiveOrder(order, user?.id ?? null)
       toast.success("Order created")
       router.push(`/pay/${order.order_id}`)
@@ -486,6 +533,7 @@ export default function PayPage() {
             : "Could not create the order"
       )
     } finally {
+      submittingRef.current = false
       setIsLoading(false)
     }
   }

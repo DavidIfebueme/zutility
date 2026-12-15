@@ -13,11 +13,11 @@ import { formatZEC } from "@/lib/utils"
 import { formatAmount, zecPriceInCurrency } from "@/lib/currency"
 import { DisplayAmount } from "@/components/ui/display-amount"
 import type { OrderHistoryItem } from "@/lib/types"
-import { getStatusMeta, STATUS_TONE_CLASS } from "@/lib/order-status"
+import { getStatusMeta, isClosed, STATUS_TONE_CLASS } from "@/lib/order-status"
 
 export default function DashboardPage() {
   const { user } = useAuthStore()
-  const { activeOrder: storedOrder, activeOrderUserId } = useOrderStore()
+  const { activeOrder: storedOrder, activeOrderUserId, clearActiveOrder } = useOrderStore()
   const activeOrder = storedOrder && activeOrderUserId === user?.id ? storedOrder : null
   const { rate, isError: rateError } = useRate()
   const currency = useCurrency()
@@ -33,12 +33,20 @@ export default function DashboardPage() {
       .finally(() => setOrdersLoading(false))
   }, [reloadKey])
 
+  const activeHistory = activeOrder
+    ? orders.find((order) => order.order_id === activeOrder.order_id)
+    : undefined
+  const activeStatus = activeHistory?.status
+  const activeMeta = getStatusMeta(activeStatus ?? "pending")
+  const activeCanPay = activeStatus === "awaiting_payment" && !ordersError && !ordersLoading
+
+  React.useEffect(() => {
+    if (activeHistory && isClosed(activeHistory.status)) {
+      clearActiveOrder()
+    }
+  }, [activeHistory, clearActiveOrder])
+
   const recent = orders.slice(0, 5)
-  const activeStatus = activeOrder
-    ? (orders.find((order) => order.order_id === activeOrder.order_id)?.status ?? "awaiting_payment")
-    : "awaiting_payment"
-  const activeMeta = getStatusMeta(activeStatus)
-  const activeIsPaid = activeStatus !== "awaiting_payment"
   const zecPrice = rate ? zecPriceInCurrency(rate, currency) : null
 
   return (
@@ -70,9 +78,13 @@ export default function DashboardPage() {
                 <span className="num">{formatZEC(activeOrder.zec_amount)} ZEC</span>
               </p>
               <p className="mt-1 text-[13px] text-ink-2">
-                {activeIsPaid
-                  ? "This order is paid and in progress. Open it for the latest status."
-                  : "Send this amount to the deposit address on the order page. The quote holds until the order expires."}
+                {activeCanPay
+                  ? "Send this amount to the deposit address on the order page. The quote holds until the order expires."
+                  : ordersLoading || ordersError || !activeStatus
+                    ? "Open this order to check its latest status."
+                    : isClosed(activeStatus)
+                      ? "This order is closed. Open it for the receipt."
+                      : "This order is in progress. Open it for the latest status."}
               </p>
             </div>
             <Button asChild className="shrink-0">

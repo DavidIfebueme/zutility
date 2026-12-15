@@ -236,8 +236,18 @@ pub async fn create_order(
     Extension(auth_user): Extension<crate::http::mw::AuthenticatedUser>,
     Json(mut payload): Json<CreateOrderRequest>,
 ) -> Result<Json<CreateOrderResponse>, ApiError> {
+    let idempotency_key = normalize_idempotency_key(payload.idempotency_key.as_deref())?;
+    if let Some(key) = idempotency_key.as_deref()
+        && let Some(existing) =
+            db::find_order_by_idempotency_key(&state.pool, auth_user.user_id, key)
+                .await
+                .map_err(internal_err)?
+    {
+        return Ok(Json(order_create_response(&existing)));
+    }
+
     if payload.intent_id.is_some() {
-        return create_sealed_order(state, auth_user, payload).await;
+        return create_sealed_order(state, auth_user, payload, idempotency_key.as_deref()).await;
     }
     validate_create_order_payload(&payload)?;
 
@@ -408,6 +418,21 @@ pub async fn create_order(
     db::set_order_user_id_tx(&mut tx, order_id, auth_user.user_id)
         .await
         .map_err(internal_err)?;
+    if let Some(key) = idempotency_key.as_deref()
+        && let Err(error) = db::set_order_idempotency_key_tx(&mut tx, order_id, key).await
+    {
+        if is_idempotency_conflict(&error) {
+            drop(tx);
+            if let Some(existing) =
+                db::find_order_by_idempotency_key(&state.pool, auth_user.user_id, key)
+                    .await
+                    .map_err(internal_err)?
+            {
+                return Ok(Json(order_create_response(&existing)));
+            }
+        }
+        return Err(internal_err(error));
+    }
     tx.commit().await.map_err(internal_err)?;
 
     Ok(Json(CreateOrderResponse {
@@ -676,6 +701,7 @@ async fn create_sealed_order(
     state: HttpState,
     auth_user: crate::http::mw::AuthenticatedUser,
     payload: CreateOrderRequest,
+    idempotency_key: Option<&str>,
 ) -> Result<Json<CreateOrderResponse>, ApiError> {
     if !payload.service_ref.trim().is_empty() || !payload.inputs.is_empty() {
         return Err(ApiError::bad_request(
@@ -874,6 +900,21 @@ async fn create_sealed_order(
     db::set_order_user_id_tx(&mut tx, order_id, auth_user.user_id)
         .await
         .map_err(internal_err)?;
+    if let Some(key) = idempotency_key
+        && let Err(error) = db::set_order_idempotency_key_tx(&mut tx, order_id, key).await
+    {
+        if is_idempotency_conflict(&error) {
+            drop(tx);
+            if let Some(existing) =
+                db::find_order_by_idempotency_key(&state.pool, auth_user.user_id, key)
+                    .await
+                    .map_err(internal_err)?
+            {
+                return Ok(Json(order_create_response(&existing)));
+            }
+        }
+        return Err(internal_err(error));
+    }
     tx.commit().await.map_err(internal_err)?;
 
     state.observability.metrics().increment_order_creations();
@@ -1893,6 +1934,51 @@ fn is_rrr(reference: &str) -> bool {
     reference.len() == 12 && reference.chars().all(|c| c.is_ascii_digit())
 }
 
+fn normalize_idempotency_key(key: Option<&str>) -> Result<Option<String>, ApiError> {
+    match key.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(key)
+            if key.len() <= 64
+                && key
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') =>
+        {
+            Ok(Some(key.to_owned()))
+        }
+        Some(_) => Err(ApiError::bad_request("invalid idempotency_key")),
+    }
+}
+
+fn order_create_response(order: &OrderRow) -> CreateOrderResponse {
+    CreateOrderResponse {
+        order_id: order.id,
+        deposit_address: order.deposit_address.clone(),
+        zec_amount: order.zec_amount.round_dp(8).to_string(),
+        expires_at: order.expires_at,
+        qr_data: format!(
+            "zcash:{}?amount={}",
+            order.deposit_address,
+            order.zec_amount.round_dp(8)
+        ),
+        required_confirmations: u16::try_from(order.required_confs).unwrap_or(u16::MAX),
+        address_type: order.address_type.clone(),
+        utility_slug: order.utility_slug.clone(),
+        masked_service_ref: order.masked_service_ref.clone(),
+    }
+}
+
+fn is_idempotency_conflict(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<sqlx::Error>()
+        .and_then(|error| match error {
+            sqlx::Error::Database(database) => database
+                .constraint()
+                .map(|name| name == "ux_orders_user_idempotency"),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
 fn is_school_fee_rrr_conflict(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<sqlx::Error>()
@@ -2499,6 +2585,7 @@ mod tests {
             masked_ref: None,
             masked_name: None,
             attestation: None,
+            idempotency_key: None,
         }
     }
 

@@ -4,8 +4,9 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tower::util::ServiceExt;
+use uuid::Uuid;
 use zutility_be::http;
 
 mod support;
@@ -378,4 +379,66 @@ async fn ops_endpoints_respond() {
         .expect("build request");
     let alerts_res = app.oneshot(alerts).await.expect("response");
     assert_eq!(alerts_res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn create_order_idempotency_key_returns_the_same_order() {
+    let Some(app) = support::authed_router().await else {
+        return;
+    };
+
+    async fn create(app: &axum::Router, body: Value) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/v1/orders/create")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("build request");
+        let response = app.clone().oneshot(request).await.expect("response");
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .expect("read body");
+        let parsed = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, parsed)
+    }
+
+    let phone = format!("080{:08}", Uuid::new_v4().as_u128() % 100_000_000);
+    let other_phone = format!("080{:08}", Uuid::new_v4().as_u128() % 100_000_000);
+    let key = Uuid::new_v4().to_string();
+    let other_key = Uuid::new_v4().to_string();
+
+    let body = |phone: &str, key: &str| {
+        json!({
+            "utility_type": "airtime",
+            "utility_slug": "mtn",
+            "service_ref": phone,
+            "settlement": {"currency": "NGN", "amount": "5000"},
+            "zec_address_type": "shielded",
+            "idempotency_key": key,
+        })
+    };
+
+    let (status, first) = create(&app, body(&phone, &key)).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let first_id = first
+        .get("order_id")
+        .and_then(Value::as_str)
+        .expect("first order id")
+        .to_owned();
+
+    let (status, replay) = create(&app, body(&phone, &key)).await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(
+        replay.get("order_id").and_then(Value::as_str),
+        Some(first_id.as_str())
+    );
+    assert_eq!(replay.get("deposit_address"), first.get("deposit_address"));
+
+    let (status, other) = create(&app, body(&other_phone, &other_key)).await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    assert_ne!(
+        other.get("order_id").and_then(Value::as_str),
+        Some(first_id.as_str())
+    );
 }
