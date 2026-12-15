@@ -4,8 +4,10 @@ import * as React from "react"
 import { Badge } from "@/components/ui/badge"
 import { BrandTile } from "@/components/marketing/brand-tile"
 import { cn } from "@/lib/utils"
-import { SAMPLE_ORDERS, type SampleOrder } from "@/lib/sample-orders"
+import { SAMPLE_ORDERS, sampleAmounts, type SampleOrder } from "@/lib/sample-orders"
+import { useCurrency } from "@/lib/hooks/useCurrency"
 import type { DisplayText } from "@/lib/money"
+import type { RateResponse } from "@/lib/types"
 
 const STACK_DEPTH = 3
 const FLIP_MS = 620
@@ -80,7 +82,9 @@ function ReceiptCard({
   )
 }
 
-export function SampleReceiptStack({ amounts }: { amounts: Record<string, DisplayText> }) {
+export function SampleReceiptStack({ rates }: { rates: RateResponse | null }) {
+  const currency = useCurrency()
+  const amounts = sampleAmounts(currency, rates)
   const [active, setActive] = React.useState(0)
   const [flipping, setFlipping] = React.useState(false)
   const [paused, setPaused] = React.useState(false)

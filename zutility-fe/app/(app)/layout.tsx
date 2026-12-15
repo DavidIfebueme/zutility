@@ -25,6 +25,7 @@ import { Button } from "@/components/ui/button"
 import { RateTicker } from "@/components/ui/rate-ticker"
 import { WordmarkLink } from "@/components/ui/wordmark"
 import { ThemeToggle } from "@/components/theme-provider"
+import { AppToaster } from "@/components/ui/app-toaster"
 
 const NAV_ITEMS = [
   { href: "/dashboard", label: "Overview", icon: Home },
@@ -93,9 +94,11 @@ function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
         <WordmarkLink />
       </div>
 
-      <div className="border-b border-line px-4 py-3">
-        <RateTicker />
-      </div>
+      {user && (
+        <div className="border-b border-line px-4 py-3">
+          <RateTicker />
+        </div>
+      )}
 
       <nav className="flex-1 space-y-1 overflow-y-auto px-2.5 py-4" aria-label="Account">
         {NAV_ITEMS.map((item) => (
@@ -113,23 +116,25 @@ function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
         ))}
       </nav>
 
-      <div className="border-t border-line px-4 py-3">
-        <div className="flex items-center gap-2">
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-[13px] font-medium text-ink">
-              {user?.display_name || "Account"}
-            </p>
-            <p className="truncate text-[12px] text-muted">{user?.email}</p>
+      {user && (
+        <div className="border-t border-line px-4 py-3">
+          <div className="flex items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[13px] font-medium text-ink">
+                {user.display_name || "Account"}
+              </p>
+              <p className="truncate text-[12px] text-muted">{user.email}</p>
+            </div>
+            <button
+              onClick={logout}
+              className="flex h-8 w-8 items-center justify-center rounded-md text-muted transition-colors hover:bg-cream hover:text-rust"
+              aria-label="Sign out"
+            >
+              <LogOut className="h-4 w-4" strokeWidth={1.7} />
+            </button>
           </div>
-          <button
-            onClick={logout}
-            className="flex h-8 w-8 items-center justify-center rounded-md text-muted transition-colors hover:bg-cream hover:text-rust"
-            aria-label="Sign out"
-          >
-            <LogOut className="h-4 w-4" strokeWidth={1.7} />
-          </button>
         </div>
-      </div>
+      )}
     </>
   )
 }
@@ -186,23 +191,24 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     return () => document.removeEventListener("visibilitychange", keepFresh)
   }, [isAuthenticated])
 
+  let content: React.ReactNode = children
+
   if (!hasHydrated || (!isAuthenticated && !sessionChecked)) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-paper">
+    content = (
+      <div className="flex flex-col items-center py-24 text-center" aria-busy="true">
         <div className="h-6 w-6 animate-spin rounded-full border-2 border-line-strong border-t-ink" />
+        <p className="mt-3 text-[13px] text-muted">Loading your account…</p>
       </div>
     )
-  }
-
-  if (!isAuthenticated && sessionError) {
-    return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-paper px-6 text-center">
+  } else if (!isAuthenticated && sessionError) {
+    content = (
+      <div className="flex flex-col items-center py-24 text-center">
         <p className="label-xs text-muted">Session</p>
-        <p className="max-w-xs text-lg text-ink">We could not confirm your session.</p>
-        <p className="max-w-xs text-[13px] text-muted">
+        <p className="mt-2 max-w-xs text-lg text-ink">We could not confirm your session.</p>
+        <p className="mt-1 max-w-xs text-[13px] text-muted">
           Check your connection and try again. Nothing was lost.
         </p>
-        <div className="flex items-center gap-2">
+        <div className="mt-5 flex items-center gap-2">
           <Button
             onClick={() => {
               setSessionError(false)
@@ -218,14 +224,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         </div>
       </div>
     )
-  }
-
-  if (!isAuthenticated) {
-    return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-paper px-6 text-center">
+  } else if (!isAuthenticated) {
+    content = (
+      <div className="flex flex-col items-center py-24 text-center">
         <p className="label-xs text-muted">Session</p>
-        <p className="max-w-xs text-lg text-ink">Sign in to see your orders.</p>
-        <Button asChild>
+        <p className="mt-2 max-w-xs text-lg text-ink">Sign in to see your orders.</p>
+        <Button asChild className="mt-5">
           <Link href={`/login?next=${encodeURIComponent(pathname)}`}>Sign in</Link>
         </Button>
       </div>
@@ -241,7 +245,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       <div className="lg:pl-60">
         <header className="sticky top-0 z-20 hidden h-14 items-center justify-end gap-1 border-b border-line bg-paper/90 px-6 backdrop-blur-sm lg:flex">
           <ThemeToggle />
-          <NotificationDropdown />
+          {isAuthenticated && <NotificationDropdown />}
         </header>
 
         <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-3 border-b border-line bg-paper/90 px-4 backdrop-blur-sm lg:hidden">
@@ -256,9 +260,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             <WordmarkLink />
           </div>
           <div className="flex items-center gap-1">
-            <RateTicker className="hidden sm:flex" />
+            {isAuthenticated && <RateTicker className="hidden sm:flex" />}
             <ThemeToggle />
-            <NotificationDropdown />
+            {isAuthenticated && <NotificationDropdown />}
           </div>
         </header>
 
@@ -282,8 +286,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           </div>
         )}
 
-        <main className="mx-auto w-full max-w-4xl px-5 py-8 sm:px-8 sm:py-10">{children}</main>
+        <main className="mx-auto w-full max-w-4xl px-5 py-8 sm:px-8 sm:py-10">{content}</main>
       </div>
+      <AppToaster />
     </div>
   )
 }

@@ -3,9 +3,6 @@
 import * as React from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { useForm } from "react-hook-form"
-import { zodResolver } from "@hookform/resolvers/zod"
-import * as z from "zod"
 import { Eye, EyeOff } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -14,29 +11,23 @@ import { useAuthStore, type AuthUser } from "@/store/auth"
 import { apiPostRaw, getApiBaseUrl, markSessionFresh } from "@/lib/api"
 import { persistDisplayCurrency } from "@/lib/currency"
 import { useShake } from "@/lib/hooks/useShake"
+import { isValidEmail } from "@/lib/validation"
 import { toast } from "sonner"
 
-const loginSchema = z.object({
-  email: z.string().email("Enter a valid email address"),
-  password: z.string().min(1, "Enter your password"),
-})
-
-type LoginFormValues = z.infer<typeof loginSchema>
+interface LoginErrors {
+  email?: string
+  password?: string
+}
 
 export default function LoginPage() {
   const router = useRouter()
   const { setUser } = useAuthStore()
+  const [email, setEmail] = React.useState("")
+  const [password, setPassword] = React.useState("")
+  const [errors, setErrors] = React.useState<LoginErrors>({})
   const [isLoading, setIsLoading] = React.useState(false)
   const [showPassword, setShowPassword] = React.useState(false)
   const { shaking, shake } = useShake()
-
-  const {
-    register,
-    handleSubmit,
-    formState: { errors },
-  } = useForm<LoginFormValues>({
-    resolver: zodResolver(loginSchema),
-  })
 
   React.useEffect(() => {
     const next = new URLSearchParams(window.location.search).get("next")
@@ -74,12 +65,22 @@ export default function LoginPage() {
     }
   }, [router, setUser])
 
-  const onSubmit = async (data: LoginFormValues) => {
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault()
+    const nextErrors: LoginErrors = {}
+    if (!isValidEmail(email.trim())) nextErrors.email = "Enter a valid email address"
+    if (!password) nextErrors.password = "Enter your password"
+    setErrors(nextErrors)
+    if (nextErrors.email || nextErrors.password) {
+      shake()
+      return
+    }
+
     setIsLoading(true)
     try {
       const res = await apiPostRaw("/api/v1/auth/login", {
-        email: data.email,
-        password: data.password,
+        email: email.trim(),
+        password,
       })
       if (res.ok) {
         const result = await res.json()
@@ -101,7 +102,7 @@ export default function LoginPage() {
         const result = await res.json()
         if (result.error === "email_not_verified") {
           toast.error("Verify your email before signing in")
-          router.push(`/verify?email=${encodeURIComponent(data.email)}`)
+          router.push(`/verify?email=${encodeURIComponent(email.trim())}`)
         } else {
           toast.error(result.error || "Access denied")
         }
@@ -125,18 +126,22 @@ export default function LoginPage() {
       footer={<AuthFooterLink prompt="No account yet?" href="/signup" label="Create one" />}
       shake={shaking}
     >
-      <form onSubmit={handleSubmit(onSubmit, shake)} className="space-y-4" noValidate>
+      <form onSubmit={handleSubmit} className="space-y-4" noValidate>
         <div className="space-y-1.5">
           <label htmlFor="email" className="block text-[13px] font-medium text-ink">
             Email
           </label>
           <Input
             id="email"
-            {...register("email")}
+            value={email}
+            onChange={(event) => {
+              setEmail(event.target.value)
+              if (errors.email) setErrors((current) => ({ ...current, email: undefined }))
+            }}
             type="email"
             autoComplete="email"
             placeholder="you@example.com"
-            error={errors.email?.message}
+            error={errors.email}
           />
         </div>
 
@@ -154,11 +159,15 @@ export default function LoginPage() {
           </div>
           <Input
             id="password"
-            {...register("password")}
+            value={password}
+            onChange={(event) => {
+              setPassword(event.target.value)
+              if (errors.password) setErrors((current) => ({ ...current, password: undefined }))
+            }}
             type={showPassword ? "text" : "password"}
             autoComplete="current-password"
             placeholder="Your password"
-            error={errors.password?.message}
+            error={errors.password}
             rightElement={
               <button
                 type="button"

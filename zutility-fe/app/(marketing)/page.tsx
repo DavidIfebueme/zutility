@@ -1,5 +1,4 @@
 import Link from "next/link"
-import { cookies, headers } from "next/headers"
 import { ArrowRight, Check, Clock, Lock, Wallet } from "lucide-react"
 import { SiteHeader } from "@/components/marketing/site-header"
 import { SiteFooter } from "@/components/marketing/site-footer"
@@ -7,32 +6,12 @@ import { SampleReceiptStack } from "@/components/marketing/sample-receipt-stack"
 import { Button } from "@/components/ui/button"
 import { RateTicker } from "@/components/ui/rate-ticker"
 import { Reveal } from "@/components/ui/reveal"
-import {
-  CURRENCY_COOKIE,
-  DEFAULT_CURRENCY,
-  currencyFromCountry,
-  isCurrencyCode,
-  type CurrencyCode,
-} from "@/lib/currency"
 import { CATEGORY_LABELS, CATEGORY_ORDER } from "@/lib/catalogue"
-import { formatDisplay, type DisplayText } from "@/lib/money"
-import { SAMPLE_ORDERS } from "@/lib/sample-orders"
 import type { CatalogueProduct, CatalogueResponse, RateResponse } from "@/lib/types"
 
+export const revalidate = 60
+
 const apiBase = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || "http://127.0.0.1:3001"
-
-const COUNTRY_HEADERS = ["x-vercel-ip-country", "cf-ipcountry", "x-geo-country"]
-
-async function resolveGuestCurrency(): Promise<CurrencyCode | null> {
-  const requestHeaders = await headers()
-  const country = COUNTRY_HEADERS.map((name) => requestHeaders.get(name)).find(Boolean)
-  const fromCountry = country ? currencyFromCountry(country) : null
-  if (fromCountry) return fromCountry
-
-  const requestCookies = await cookies()
-  const value = requestCookies.get(CURRENCY_COOKIE)?.value
-  return value && isCurrencyCode(value) ? value : null
-}
 
 async function fetchRates(): Promise<RateResponse | null> {
   try {
@@ -52,45 +31,6 @@ async function fetchCatalogue(): Promise<CatalogueResponse | null> {
   } catch {
     return null
   }
-}
-
-function sampleValue(
-  amountNgn: number,
-  currency: CurrencyCode,
-  rate: RateResponse | null
-): number {
-  if (currency === "NGN") return amountNgn
-  if (!rate) return 0
-  const usdNgn = parseFloat(rate.usd_ngn) || 0
-  if (usdNgn <= 0) return 0
-  if (currency === "USD") return amountNgn / usdNgn
-  const quote = (rate.fx ?? []).find((entry) => entry.quote === currency)
-  const perUsd = quote ? parseFloat(quote.per_usd) || 0 : 0
-  if (perUsd <= 0) return 0
-  return (amountNgn / usdNgn) * perUsd
-}
-
-function sampleAmounts(
-  currency: CurrencyCode,
-  rate: RateResponse | null
-): Record<string, DisplayText> {
-  return Object.fromEntries(
-    SAMPLE_ORDERS.map((sample) => {
-      const converted = sampleValue(sample.amountNgn, currency, rate)
-      const available = currency === "NGN" || converted > 0
-      return [
-        sample.id,
-        formatDisplay(
-          {
-            currency,
-            amount: available ? String(converted) : null,
-            rate_available: available,
-          },
-          sample.amountNgn
-        ),
-      ]
-    })
-  )
 }
 
 const HERO_FACTS = [
@@ -151,13 +91,7 @@ function coverageAnswer(
 }
 
 export default async function HomePage() {
-  const guestCurrency = await resolveGuestCurrency()
-  const currency = guestCurrency ?? DEFAULT_CURRENCY
-  const [catalogue, rates] = await Promise.all([
-    fetchCatalogue(),
-    currency === "NGN" ? Promise.resolve(null) : fetchRates(),
-  ])
-  const amounts = sampleAmounts(currency, rates)
+  const [catalogue, rates] = await Promise.all([fetchCatalogue(), fetchRates()])
 
   const products: CatalogueProduct[] = (catalogue?.countries ?? []).flatMap((country) =>
     country.categories.flatMap((category) => category.products)
@@ -222,9 +156,9 @@ export default async function HomePage() {
             </div>
 
             <div className="flex min-w-0 justify-center lg:justify-end">
-              <Reveal delay={100} className="w-full max-w-md">
-                <SampleReceiptStack amounts={amounts} />
-              </Reveal>
+              <div className="reveal-in w-full max-w-md">
+                <SampleReceiptStack rates={rates} />
+              </div>
             </div>
           </div>
         </section>
@@ -294,7 +228,7 @@ export default async function HomePage() {
 
               <div className="mt-8 inline-flex flex-col gap-1 rounded-lg border border-line bg-cream px-5 py-4">
                 <span className="label-xs text-muted">Current rate</span>
-                <RateTicker className="text-[22px]" initialCurrency={guestCurrency} />
+                <RateTicker className="text-[22px]" />
                 <span className="text-[12px] text-muted">
                   Refreshed every minute. Orders keep their quoted amount.
                 </span>

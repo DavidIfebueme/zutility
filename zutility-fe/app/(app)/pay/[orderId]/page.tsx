@@ -26,6 +26,7 @@ import type {
   SettlementCurrency,
 } from "@/lib/types"
 import { findProductBySlug } from "@/lib/catalogue"
+import { loadCatalogue } from "@/lib/catalogue-cache"
 
 function getCompletionInfo(
   utilityType: string,
@@ -171,7 +172,7 @@ function OrderPageContent() {
   }, [orderId])
 
   React.useEffect(() => {
-    apiGet<CatalogueResponse>("/api/v1/catalogue")
+    loadCatalogue()
       .then(setCatalogue)
       .catch(() => {})
   }, [])
