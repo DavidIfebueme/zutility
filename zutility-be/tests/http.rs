@@ -37,14 +37,9 @@ async fn create_and_get_order_with_valid_token() {
         .get("order_id")
         .and_then(Value::as_str)
         .expect("order id in response");
-    let token = create_json
-        .get("order_access_token")
-        .and_then(Value::as_str)
-        .expect("token in response");
-
     let get_req = Request::builder()
         .method("GET")
-        .uri(format!("/api/v1/orders/{order_id}?token={token}"))
+        .uri(format!("/api/v1/orders/{order_id}"))
         .body(Body::empty())
         .expect("build get request");
 
@@ -84,7 +79,7 @@ async fn create_and_get_order_with_valid_token() {
 }
 
 #[tokio::test]
-async fn get_order_with_invalid_token_is_forbidden() {
+async fn get_order_for_another_user_is_forbidden() {
     let Some(app) = support::authed_router().await else {
         return;
     };
@@ -110,7 +105,7 @@ async fn get_order_with_invalid_token_is_forbidden() {
 
     let get_req = Request::builder()
         .method("GET")
-        .uri(format!("/api/v1/orders/{order_id}?token=wrong"))
+        .uri(format!("/api/v1/orders/{order_id}"))
         .body(Body::empty())
         .expect("build request");
 
@@ -146,14 +141,9 @@ async fn cancel_order_changes_status() {
         .get("order_id")
         .and_then(Value::as_str)
         .expect("order id in response");
-    let token = create_json
-        .get("order_access_token")
-        .and_then(Value::as_str)
-        .expect("token in response");
-
     let cancel_req = Request::builder()
         .method("POST")
-        .uri(format!("/api/v1/orders/{order_id}/cancel?token={token}"))
+        .uri(format!("/api/v1/orders/{order_id}/cancel"))
         .body(Body::empty())
         .expect("build request");
 
@@ -162,7 +152,7 @@ async fn cancel_order_changes_status() {
 
     let get_req = Request::builder()
         .method("GET")
-        .uri(format!("/api/v1/orders/{order_id}?token={token}"))
+        .uri(format!("/api/v1/orders/{order_id}"))
         .body(Body::empty())
         .expect("build request");
 
@@ -206,12 +196,7 @@ async fn create_order_response_matches_frontend_contract_shape() {
             .and_then(Value::as_str)
             .is_some()
     );
-    assert!(
-        create_json
-            .get("order_access_token")
-            .and_then(Value::as_str)
-            .is_some()
-    );
+    assert!(create_json.get("order_access_token").is_none());
     assert!(
         create_json
             .get("deposit_address")
@@ -366,11 +351,29 @@ async fn ops_endpoints_respond() {
         .body(Body::empty())
         .expect("build request");
     let metrics_res = app.clone().oneshot(metrics).await.expect("response");
+    assert_eq!(metrics_res.status(), StatusCode::UNAUTHORIZED);
+
+    let metrics = Request::builder()
+        .method("GET")
+        .uri("/ops/metrics")
+        .header("x-admin-secret", "dev_admin_secret")
+        .body(Body::empty())
+        .expect("build request");
+    let metrics_res = app.clone().oneshot(metrics).await.expect("response");
     assert_eq!(metrics_res.status(), StatusCode::OK);
 
     let alerts = Request::builder()
         .method("GET")
         .uri("/ops/alerts")
+        .body(Body::empty())
+        .expect("build request");
+    let alerts_res = app.clone().oneshot(alerts).await.expect("response");
+    assert_eq!(alerts_res.status(), StatusCode::UNAUTHORIZED);
+
+    let alerts = Request::builder()
+        .method("GET")
+        .uri("/ops/alerts")
+        .header("x-admin-secret", "dev_admin_secret")
         .body(Body::empty())
         .expect("build request");
     let alerts_res = app.oneshot(alerts).await.expect("response");

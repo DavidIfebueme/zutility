@@ -42,8 +42,8 @@ use gift_handlers::{cancel_gift, claim_gift, create_gift, get_gift, list_gifts, 
 use handlers::{
     HttpState, alerts, cancel_order, create_order, create_order_intent, dispatch_keys,
     get_current_rate, get_order, health_live, health_ready, list_utility_variations, metrics,
-    reveal_order, rotate_order_access_token, stream_order, validate_sealed_dispatch,
-    validate_utility_reference, webhook_dtone, webhook_inlomax, webhook_remita, webhook_vtpass,
+    reveal_order, stream_order, validate_sealed_dispatch, validate_utility_reference,
+    webhook_dtone, webhook_inlomax, webhook_vtpass,
 };
 use notification_handlers::{
     get_unread_count, list_notifications, mark_all_notifications_read, mark_notification_read,
@@ -179,10 +179,6 @@ fn build_router_with_state_and_limits(state: HttpState, enable_rate_limits: bool
             post(webhook_inlomax).layer(DefaultBodyLimit::max(8 * 1024)),
         )
         .route(
-            "/api/v1/webhooks/remita",
-            post(webhook_remita).layer(DefaultBodyLimit::max(8 * 1024)),
-        )
-        .route(
             "/api/v1/webhooks/dtone",
             post(webhook_dtone).layer(DefaultBodyLimit::max(8 * 1024)),
         )
@@ -190,8 +186,6 @@ fn build_router_with_state_and_limits(state: HttpState, enable_rate_limits: bool
         .route("/api/v1/gifts/{code}/claim", post(claim_gift))
         .route("/ops/openapi.json", get(openapi_json))
         .route("/ops/docs", get(docs_ui))
-        .route("/ops/metrics", get(metrics))
-        .route("/ops/alerts", get(alerts))
         .route("/api/v1/support", post(support_contact))
         .merge(waitlist_routes)
         .merge(auth_routes)
@@ -214,10 +208,6 @@ fn build_router_with_state_and_limits(state: HttpState, enable_rate_limits: bool
         .route("/api/v1/orders/{order_id}", get(get_order))
         .route("/api/v1/orders/{order_id}/stream", get(stream_order))
         .route("/api/v1/orders/{order_id}/cancel", post(cancel_order))
-        .route(
-            "/api/v1/orders/{order_id}/access-token",
-            post(rotate_order_access_token),
-        )
         .route("/api/v1/auth/me", get(get_me))
         .route("/api/v1/auth/profile", post(update_profile))
         .route("/api/v1/auth/change-password", post(change_password))
@@ -248,6 +238,8 @@ fn build_router_with_state_and_limits(state: HttpState, enable_rate_limits: bool
     let admin_routes = Router::new()
         .route("/ops/admin/wallet/balance", get(wallet_balance))
         .route("/ops/orders/{order_id}/reveal", post(reveal_order))
+        .route("/ops/metrics", get(metrics))
+        .route("/ops/alerts", get(alerts))
         .with_state(state)
         .layer(middleware::from_fn_with_state(
             admin_secret_for_mw,
