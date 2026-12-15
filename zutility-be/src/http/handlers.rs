@@ -1419,6 +1419,8 @@ pub async fn get_order(
         delivery_token,
         failure_code: order.failure_code,
         failure_message: order.failure_message,
+        flag_reason: order.flag_reason.clone(),
+        txid: order.txid.clone(),
         receipt_url: order
             .metadata
             .get("receipt_url")

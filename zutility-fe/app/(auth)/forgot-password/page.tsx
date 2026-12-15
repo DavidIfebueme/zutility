@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input"
 import { AuthFooterLink, AuthShell } from "@/components/auth/auth-shell"
 import { apiPostRaw } from "@/lib/api"
 import { useShake } from "@/lib/hooks/useShake"
+import { focusField } from "@/lib/focus"
 import { isValidEmail } from "@/lib/validation"
 import { toast } from "sonner"
 
@@ -23,6 +24,7 @@ export default function ForgotPasswordPage() {
     if (!isValidEmail(email.trim())) {
       setEmailError("Enter a valid email address")
       shake()
+      focusField("email")
       return
     }
     setIsLoading(true)
@@ -45,7 +47,7 @@ export default function ForgotPasswordPage() {
       shake={shaking}
     >
       {sent ? (
-        <div className="rounded-lg border border-line bg-paper p-5">
+        <div className="rounded-lg border border-line bg-paper p-5" role="status" aria-live="polite">
           <div className="flex items-center gap-2 text-ink">
             <MailCheck className="h-4 w-4 text-green" />
             <p className="text-sm font-medium">Check your inbox</p>

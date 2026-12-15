@@ -11,6 +11,7 @@ import { useAuthStore, type AuthUser } from "@/store/auth"
 import { apiPostRaw, getApiBaseUrl, markSessionFresh } from "@/lib/api"
 import { persistDisplayCurrency } from "@/lib/currency"
 import { useShake } from "@/lib/hooks/useShake"
+import { focusField } from "@/lib/focus"
 import { isValidEmail } from "@/lib/validation"
 import { toast } from "sonner"
 
@@ -73,6 +74,7 @@ export default function LoginPage() {
     setErrors(nextErrors)
     if (nextErrors.email || nextErrors.password) {
       shake()
+      focusField(nextErrors.email ? "email" : "password")
       return
     }
 
@@ -172,7 +174,7 @@ export default function LoginPage() {
               <button
                 type="button"
                 onClick={() => setShowPassword((value) => !value)}
-                className="flex h-8 w-8 items-center justify-center rounded-md text-muted transition-colors hover:text-ink"
+                className="flex h-11 w-11 items-center justify-center rounded-md text-muted transition-colors hover:text-ink"
                 aria-label={showPassword ? "Hide password" : "Show password"}
               >
                 {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}

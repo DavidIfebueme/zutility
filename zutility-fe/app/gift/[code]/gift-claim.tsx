@@ -11,6 +11,7 @@ import { WordmarkLink } from "@/components/ui/wordmark"
 import { getApiBaseUrl } from "@/lib/api"
 import type { CatalogueBiller } from "@/lib/catalogue"
 import { formatZEC } from "@/lib/utils"
+import { focusField } from "@/lib/focus"
 import { formatDisplay } from "@/lib/money"
 import { INVALID_PHONE_MESSAGE, normalizePhone } from "@/lib/phone"
 import type { GiftView, OrderStatus } from "@/lib/types"
@@ -87,6 +88,7 @@ export function GiftClaim({
   const [gift, setGift] = React.useState<GiftView | null>(initialGift)
   const [serviceRef, setServiceRef] = React.useState("")
   const [claiming, setClaiming] = React.useState(false)
+  const [confirming, setConfirming] = React.useState(false)
   const [missing, setMissing] = React.useState(initialGift === null)
 
   const amount = gift
@@ -113,20 +115,27 @@ export function GiftClaim({
     return () => window.clearInterval(timer)
   }, [gift, refresh])
 
-  const claim = async (event: React.FormEvent) => {
-    event.preventDefault()
-    const reference =
-      biller?.isPhone ? normalizePhone(serviceRef) : serviceRef.trim()
+  const reference = biller?.isPhone ? normalizePhone(serviceRef) : serviceRef.trim()
 
+  const reviewClaim = (event: React.FormEvent) => {
+    event.preventDefault()
     if (!reference || reference.length < 5) {
       toast.error(
         biller?.isPhone
           ? INVALID_PHONE_MESSAGE
           : "Enter a valid account number"
       )
+      focusField("serviceRef")
       return
     }
+    setConfirming(true)
+  }
 
+  const submitClaim = async () => {
+    if (!reference || reference.length < 5) {
+      setConfirming(false)
+      return
+    }
     setClaiming(true)
     try {
       const next = await giftRequest<GiftView>(`/api/v1/gifts/${encodeURIComponent(code)}/claim`, {
@@ -134,6 +143,7 @@ export function GiftClaim({
         body: JSON.stringify({ service_ref: reference }),
       })
       setGift(next)
+      setConfirming(false)
       toast.success("Gift claimed")
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not claim the gift")
@@ -210,8 +220,8 @@ export function GiftClaim({
                 </blockquote>
               )}
 
-              {gift.status === "open" && (
-                <form onSubmit={claim} className="mt-6 space-y-3">
+              {gift.status === "open" && !confirming && (
+                <form onSubmit={reviewClaim} className="mt-6 space-y-3">
                   <label htmlFor="serviceRef" className="block text-[13px] font-medium text-ink">
                     {biller?.serviceRefLabel ?? "Account number"}
                   </label>
@@ -228,12 +238,47 @@ export function GiftClaim({
                     autoComplete="off"
                   />
                   <Button type="submit" className="w-full" size="lg" loading={claiming}>
-                    Claim this gift
+                    Review claim
                   </Button>
                   <p className="text-[11px] leading-relaxed text-muted">
                     The gift is delivered to this account. Check the number before you claim.
                   </p>
                 </form>
+              )}
+
+              {gift.status === "open" && confirming && (
+                <div className="mt-6 space-y-4 rounded-lg border border-line bg-paper p-4" role="status" aria-live="polite">
+                  <div>
+                    <p className="label-xs text-muted">Confirm the account</p>
+                    <p className="mt-1 text-[14px] text-ink">
+                      {biller?.name ?? gift.utility_slug}
+                    </p>
+                    <p className="num mt-0.5 break-all text-[13px] text-ink-2">{reference}</p>
+                  </div>
+                  <p className="text-[12px] leading-relaxed text-muted">
+                    The gift is delivered to this account and cannot be changed after claiming.
+                  </p>
+                  <div className="flex flex-col gap-2">
+                    <Button
+                      type="button"
+                      className="w-full"
+                      size="lg"
+                      loading={claiming}
+                      onClick={() => void submitClaim()}
+                    >
+                      Confirm and claim
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      className="w-full"
+                      disabled={claiming}
+                      onClick={() => setConfirming(false)}
+                    >
+                      Edit account
+                    </Button>
+                  </div>
+                </div>
               )}
 
               {gift.status === "claimed" && (
@@ -250,7 +295,7 @@ export function GiftClaim({
                     ) : (
                       <Loader2 className="h-5 w-5 animate-spin text-gold-deep" />
                     )}
-                    <div>
+                    <div aria-live="polite">
                       <p className="text-[14px] text-ink">{deliveryHeadline(gift.order_status)}</p>
                       <p className="text-[12px] text-muted">
                         {gift.order_status === "awaiting_payment"

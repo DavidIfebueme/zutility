@@ -5,6 +5,7 @@ import Link from "next/link"
 import { Bell, BellOff, Check, Clock, Loader2, TriangleAlert, X } from "lucide-react"
 import { useNotifications, type Notification } from "@/lib/hooks/useNotifications"
 import { cn } from "@/lib/utils"
+import { useFocusTrap } from "@/lib/hooks/useFocusTrap"
 
 function timeAgo(dateStr: string): string {
   const seconds = Math.floor((Date.now() - new Date(dateStr).getTime()) / 1000)
@@ -84,6 +85,9 @@ export function NotificationDropdown() {
   const { notifications, unreadCount, loading, markRead, markAllRead, refresh } = useNotifications()
   const [isOpen, setIsOpen] = React.useState(false)
   const dropdownRef = React.useRef<HTMLDivElement>(null)
+  const panelRef = React.useRef<HTMLDivElement>(null)
+  const close = React.useCallback(() => setIsOpen(false), [])
+  useFocusTrap(isOpen, panelRef, close)
 
   React.useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -98,13 +102,17 @@ export function NotificationDropdown() {
   return (
     <div className="relative" ref={dropdownRef}>
       <button
+        type="button"
         onClick={() => {
           const next = !isOpen
           setIsOpen(next)
           if (next) void refresh()
         }}
-        className="relative flex h-8 w-8 items-center justify-center rounded-md text-muted transition-colors hover:bg-cream hover:text-ink"
-        aria-label="Notifications"
+        className="relative flex h-11 w-11 items-center justify-center rounded-md text-muted transition-colors hover:bg-cream hover:text-ink"
+        aria-label={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : "Notifications"}
+        aria-haspopup="dialog"
+        aria-expanded={isOpen}
+        aria-controls="notifications-panel"
       >
         <Bell className="h-4 w-4" strokeWidth={1.7} />
         {unreadCount > 0 && (
@@ -114,22 +122,35 @@ export function NotificationDropdown() {
         )}
       </button>
 
+      <span className="sr-only" role="status" aria-live="polite">
+        {unreadCount > 0 ? `${unreadCount} unread notifications` : "No unread notifications"}
+      </span>
+
       {isOpen && (
-        <div className="absolute right-0 top-full z-50 mt-2 w-80 overflow-hidden rounded-lg border border-line bg-cream shadow-[0_8px_24px_rgba(20,19,15,0.12)] sm:w-96">
+        <div
+          ref={panelRef}
+          id="notifications-panel"
+          role="dialog"
+          aria-label="Notifications"
+          tabIndex={-1}
+          className="absolute right-0 top-full z-50 mt-2 w-80 overflow-hidden rounded-lg border border-line bg-cream shadow-[0_8px_24px_rgba(20,19,15,0.12)] sm:w-96"
+        >
           <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
             <h3 className="text-[13px] font-medium text-ink">Notifications</h3>
             <div className="flex items-center gap-2">
               {unreadCount > 0 && (
                 <button
+                  type="button"
                   onClick={markAllRead}
-                  className="text-[11px] text-gold-deep u-link"
+                  className="inline-flex min-h-11 items-center px-2 text-[11px] text-gold-deep u-link"
                 >
                   Mark all read
                 </button>
               )}
               <button
-                onClick={() => setIsOpen(false)}
-                className="flex h-6 w-6 items-center justify-center rounded-md text-muted hover:text-ink"
+                type="button"
+                onClick={close}
+                className="flex h-11 w-11 items-center justify-center rounded-md text-muted hover:text-ink"
                 aria-label="Close notifications"
               >
                 <X className="h-3.5 w-3.5" />

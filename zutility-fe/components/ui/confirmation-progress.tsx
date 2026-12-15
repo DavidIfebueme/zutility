@@ -25,7 +25,15 @@ export function ConfirmationProgress({
           {resolved} / {segments}
         </span>
       </div>
-      <div className="mt-2 flex gap-1" role="progressbar" aria-valuenow={resolved} aria-valuemin={0} aria-valuemax={segments}>
+      <div
+        className="mt-2 flex gap-1"
+        role="progressbar"
+        aria-label="Payment confirmations"
+        aria-valuenow={resolved}
+        aria-valuemin={0}
+        aria-valuemax={segments}
+        aria-valuetext={`${resolved} of ${segments} confirmations`}
+      >
         {Array.from({ length: segments }).map((_, index) => (
           <span
             key={index}

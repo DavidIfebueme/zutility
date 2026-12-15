@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input"
 import { AuthShell } from "@/components/auth/auth-shell"
 import { apiPostRaw } from "@/lib/api"
 import { useShake } from "@/lib/hooks/useShake"
+import { focusField } from "@/lib/focus"
 import { toast } from "sonner"
 
 interface ResetErrors {
@@ -41,6 +42,7 @@ function ResetPasswordContent() {
     setErrors(nextErrors)
     if (nextErrors.password || nextErrors.confirmPassword) {
       shake()
+      focusField(nextErrors.password ? "password" : "confirmPassword")
       return
     }
 
@@ -91,7 +93,7 @@ function ResetPasswordContent() {
       shake={shaking}
     >
       {success ? (
-        <div className="rounded-lg border border-line bg-paper px-4 py-3 text-[13px] text-ink-2">
+        <div className="rounded-lg border border-line bg-paper px-4 py-3 text-[13px] text-ink-2" role="status" aria-live="polite">
           The new password is active.
         </div>
       ) : (
@@ -115,7 +117,7 @@ function ResetPasswordContent() {
                 <button
                   type="button"
                   onClick={() => setShowPassword((value) => !value)}
-                  className="flex h-8 w-8 items-center justify-center rounded-md text-muted transition-colors hover:text-ink"
+                  className="flex h-11 w-11 items-center justify-center rounded-md text-muted transition-colors hover:text-ink"
                   aria-label={showPassword ? "Hide password" : "Show password"}
                 >
                   {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}

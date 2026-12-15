@@ -620,7 +620,7 @@ export default function PayPage() {
                   type="button"
                   onClick={() => chooseCategory(category.category)}
                   className={cn(
-                    "rounded-md px-2.5 py-1 text-[12px] transition-colors",
+                    "min-h-11 rounded-md px-3 py-2 text-[12px] transition-colors",
                     activeCategory === category.category
                       ? "bg-ink text-cream"
                       : "text-muted hover:bg-paper-3/60 hover:text-ink"

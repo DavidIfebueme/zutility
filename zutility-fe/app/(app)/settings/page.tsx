@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import { useRouter } from "next/navigation"
-import { useForm } from "react-hook-form"
+import { useForm, type FieldErrors } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import * as z from "zod"
 import { Check, Globe, Loader2, Lock, TriangleAlert, User } from "lucide-react"
@@ -14,6 +14,7 @@ import { apiPost } from "@/lib/api"
 import { CURRENCIES, persistDisplayCurrency, type CurrencyCode } from "@/lib/currency"
 import { ThemePicker } from "@/components/theme-provider"
 import { cn } from "@/lib/utils"
+import { focusField } from "@/lib/focus"
 import { toast } from "sonner"
 
 const profileSchema = z.object({
@@ -101,6 +102,24 @@ export default function SettingsPage() {
       profileForm.reset({ display_name: user.display_name || "" })
     }
   }, [user, profileForm])
+
+  const focusProfileError = (errors: FieldErrors<ProfileFormValues>) => {
+    if (errors.display_name) focusField("profile-display-name")
+  }
+
+  const focusPasswordError = (errors: FieldErrors<ChangePasswordFormValues>) => {
+    focusField(
+      errors.current_password
+        ? "current-password"
+        : errors.new_password
+          ? "new-password"
+          : "confirm-password"
+    )
+  }
+
+  const focusDeleteError = (errors: FieldErrors<DeleteAccountFormValues>) => {
+    if (errors.password) focusField("delete-password")
+  }
 
   const onProfileSubmit = async (data: ProfileFormValues) => {
     setProfileLoading(true)
@@ -221,7 +240,7 @@ export default function SettingsPage() {
                 onClick={() => setSection(item.id)}
                 aria-current={isActive ? "page" : undefined}
                 className={cn(
-                  "flex shrink-0 items-center gap-2.5 rounded-md border px-2.5 py-2 text-left text-[13px] transition-colors",
+                  "flex min-h-11 shrink-0 items-center gap-2.5 rounded-md border px-3 py-2 text-left text-[13px] transition-colors",
                   isActive
                     ? "border-line bg-selected text-ink"
                     : "border-transparent text-ink-2 hover:bg-cream/60 hover:text-ink"
@@ -248,7 +267,7 @@ export default function SettingsPage() {
               </div>
               <div className="p-5">
                 <form
-                  onSubmit={profileForm.handleSubmit(onProfileSubmit)}
+                  onSubmit={profileForm.handleSubmit(onProfileSubmit, focusProfileError)}
                   className="max-w-md space-y-5"
                 >
                   <div>
@@ -324,7 +343,7 @@ export default function SettingsPage() {
               </div>
               <div className="p-5">
                 <form
-                  onSubmit={passwordForm.handleSubmit(onPasswordSubmit)}
+                  onSubmit={passwordForm.handleSubmit(onPasswordSubmit, focusPasswordError)}
                   className="max-w-md space-y-5"
                 >
                   <div>
@@ -428,7 +447,7 @@ export default function SettingsPage() {
                         disabled={currencySaving !== null}
                         onClick={() => void onCurrencySelect(code)}
                         className={cn(
-                          "flex w-full items-center gap-3 border-b border-line px-4 py-2.5 text-left transition-colors last:border-b-0 disabled:opacity-60",
+                          "flex min-h-11 w-full items-center gap-3 border-b border-line px-4 py-2.5 text-left transition-colors last:border-b-0 disabled:opacity-60",
                           isSelected ? "bg-paper-2" : "hover:bg-paper-2/60"
                         )}
                       >
@@ -472,7 +491,7 @@ export default function SettingsPage() {
 
                 {deleteConfirmOpen ? (
                   <form
-                    onSubmit={deleteForm.handleSubmit(onDeleteSubmit)}
+                    onSubmit={deleteForm.handleSubmit(onDeleteSubmit, focusDeleteError)}
                     className="mt-5 max-w-sm space-y-4 border-t border-line pt-5"
                   >
                     <div>

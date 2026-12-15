@@ -9,6 +9,7 @@ import { AuthFooterLink, AuthShell } from "@/components/auth/auth-shell"
 import { apiPostRaw } from "@/lib/api"
 import { detectCurrency, readCurrencyCookie } from "@/lib/currency"
 import { useShake } from "@/lib/hooks/useShake"
+import { focusField } from "@/lib/focus"
 import { isValidEmail } from "@/lib/validation"
 import { toast } from "sonner"
 
@@ -48,6 +49,15 @@ export default function SignupPage() {
     setErrors(nextErrors)
     if (Object.keys(nextErrors).length > 0) {
       shake()
+      focusField(
+        nextErrors.email
+          ? "email"
+          : nextErrors.displayName
+            ? "display_name"
+            : nextErrors.password
+              ? "password"
+              : "confirm_password"
+      )
       return
     }
 
@@ -61,7 +71,17 @@ export default function SignupPage() {
       })
       if (res.ok) {
         toast.success("Account created. Check your email for the code.")
-        router.push(`/verify?email=${encodeURIComponent(email.trim())}`)
+        const params = new URLSearchParams({ email: email.trim() })
+        const snapshot = new URLSearchParams(window.location.search).get("next")
+        if (
+          snapshot &&
+          snapshot.startsWith("/") &&
+          !snapshot.startsWith("//") &&
+          !snapshot.startsWith("/\\")
+        ) {
+          params.set("next", snapshot)
+        }
+        router.push(`/verify?${params.toString()}`)
       } else {
         const result = await res.json().catch(() => ({ error: "Registration failed" }))
         shake()
@@ -138,7 +158,7 @@ export default function SignupPage() {
               <button
                 type="button"
                 onClick={() => setShowPassword((value) => !value)}
-                className="flex h-8 w-8 items-center justify-center rounded-md text-muted transition-colors hover:text-ink"
+                className="flex h-11 w-11 items-center justify-center rounded-md text-muted transition-colors hover:text-ink"
                 aria-label={showPassword ? "Hide password" : "Show password"}
               >
                 {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}

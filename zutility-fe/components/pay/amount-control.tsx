@@ -50,7 +50,7 @@ export function AmountControl({
                   disabled={disabled}
                   onClick={() => onVariationChange(variation.variation_code)}
                   className={cn(
-                    "flex w-full items-baseline justify-between gap-3 rounded-md border px-3 py-2 text-left transition-[border-color,background-color] duration-150 disabled:opacity-50",
+                    "flex min-h-11 w-full items-center justify-between gap-3 rounded-md border px-3 py-2 text-left transition-[border-color,background-color] duration-150 disabled:opacity-50",
                     isSelected
                       ? "border-ink bg-cream"
                       : "border-line bg-cream/50 hover:border-line-strong hover:bg-cream"
@@ -122,7 +122,7 @@ export function AmountControl({
               disabled={disabled}
               onClick={() => onAmountChange(String(suggestion))}
               className={cn(
-                "num rounded-md border px-2.5 py-1 text-[12px] transition-colors disabled:opacity-50",
+                "num min-h-11 rounded-md border px-3 py-2 text-[12px] transition-colors disabled:opacity-50",
                 Number(amount) === suggestion
                   ? "border-ink bg-cream text-ink"
                   : "border-line text-muted hover:text-ink"

@@ -10,12 +10,14 @@ import { Input } from "@/components/ui/input"
 import { apiPost } from "@/lib/api"
 import { useShake } from "@/lib/hooks/useShake"
 import { isValidEmail } from "@/lib/validation"
+import { focusField } from "@/lib/focus"
 import { cn } from "@/lib/utils"
 
 interface SupportFields {
   name: string
   email: string
   orderId: string
+  refundAddress: string
   subject: string
   message: string
 }
@@ -41,6 +43,7 @@ export default function SupportPage() {
     name: "",
     email: "",
     orderId: "",
+    refundAddress: "",
     subject: "",
     message: "",
   })
@@ -64,6 +67,15 @@ export default function SupportPage() {
     setErrors(nextErrors)
     if (Object.keys(nextErrors).length > 0) {
       shake()
+      focusField(
+        nextErrors.name
+          ? "name"
+          : nextErrors.email
+            ? "email"
+            : nextErrors.subject
+              ? "subject"
+              : "message"
+      )
       return
     }
 
@@ -71,11 +83,16 @@ export default function SupportPage() {
     setError(null)
     try {
       const orderId = fields.orderId.trim()
+      const refundAddress = fields.refundAddress.trim()
+      const header = [
+        orderId ? `Order ${orderId}` : null,
+        refundAddress ? `Refund address: ${refundAddress}` : null,
+      ].filter((line): line is string => Boolean(line))
       await apiPost("/api/v1/support", {
         email: fields.email.trim(),
         name: fields.name.trim(),
         subject: fields.subject.trim(),
-        message: orderId ? `Order ${orderId}\n\n${fields.message}` : fields.message,
+        message: header.length > 0 ? `${header.join("\n")}\n\n${fields.message}` : fields.message,
       })
       setSentOrderId(orderId || null)
       setSubmitted(true)
@@ -145,7 +162,7 @@ export default function SupportPage() {
               )}
             >
               {submitted ? (
-                <div aria-live="polite">
+                <div role="status" aria-live="polite">
                   <span className="flex h-10 w-10 items-center justify-center rounded-md bg-gold/20 text-gold-deep">
                     <Check className="h-5 w-5" strokeWidth={1.8} />
                   </span>
@@ -238,6 +255,20 @@ export default function SupportPage() {
                     </div>
 
                     <div className="space-y-1.5">
+                      <label htmlFor="refundAddress" className="block text-[13px] font-medium text-ink">
+                        Refund address <span className="font-normal text-muted">(optional)</span>
+                      </label>
+                      <Input
+                        id="refundAddress"
+                        value={fields.refundAddress}
+                        onChange={(event) => updateField("refundAddress", event.target.value)}
+                        type="text"
+                        placeholder="Your Zcash address if you need a refund"
+                        className="num"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
                       <label htmlFor="subject" className="block text-[13px] font-medium text-ink">
                         Subject
                       </label>
@@ -260,11 +291,15 @@ export default function SupportPage() {
                         value={fields.message}
                         onChange={(event) => updateField("message", event.target.value)}
                         rows={6}
+                        aria-invalid={errors.message ? true : undefined}
+                        aria-describedby={errors.message ? "message-error" : undefined}
                         placeholder="What you paid, when you sent it, and what the order page shows."
                         className="w-full resize-none rounded-lg border border-line bg-cream px-3 py-2.5 text-sm text-ink placeholder:text-muted/70 transition-colors focus-visible:border-line-strong focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-gold-deep"
                       />
                       {errors.message && (
-                        <p className="text-xs text-rust">{errors.message}</p>
+                        <p id="message-error" role="alert" className="text-xs text-rust">
+                          {errors.message}
+                        </p>
                       )}
                     </div>
 

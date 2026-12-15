@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input"
 import { apiPost, apiGet } from "@/lib/api"
 import { useShake } from "@/lib/hooks/useShake"
 import { isValidEmail } from "@/lib/validation"
+import { focusField } from "@/lib/focus"
 
 interface WaitlistErrors {
   email?: string
@@ -52,6 +53,7 @@ function WaitlistContent() {
     if (!isValidEmail(email.trim())) {
       setFieldErrors({ email: "Invalid email address" })
       shake()
+      focusField("email")
       return
     }
     setFieldErrors({})

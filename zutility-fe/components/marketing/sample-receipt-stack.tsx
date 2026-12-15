@@ -115,6 +115,12 @@ export function SampleReceiptStack({ rates }: { rates: RateResponse | null }) {
         style={{ perspective: "1600px" }}
         onMouseEnter={() => setPaused(true)}
         onMouseLeave={() => setPaused(false)}
+        onFocusCapture={() => setPaused(true)}
+        onBlurCapture={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPaused(false)
+        }}
+        onTouchStart={() => setPaused(true)}
+        onTouchEnd={() => setPaused(false)}
       >
         {SAMPLE_ORDERS.map((sample, index) => {
           const offset = (index - active + SAMPLE_ORDERS.length) % SAMPLE_ORDERS.length
@@ -151,7 +157,7 @@ export function SampleReceiptStack({ rates }: { rates: RateResponse | null }) {
       </div>
 
       <div className="mt-3 flex items-center justify-end gap-4 px-1">
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center">
           {SAMPLE_ORDERS.map((sample, index) => (
             <button
               key={sample.id}
@@ -159,11 +165,15 @@ export function SampleReceiptStack({ rates }: { rates: RateResponse | null }) {
               onClick={() => setActive(index)}
               aria-label={`Show ${sample.utility}`}
               aria-current={index === active}
-              className={cn(
-                "h-1.5 rounded-full transition-all duration-300",
-                index === active ? "w-5 bg-gold-deep" : "w-1.5 bg-line-strong hover:bg-muted"
-              )}
-            />
+              className="flex h-11 w-11 items-center justify-center rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold-deep"
+            >
+              <span
+                className={cn(
+                  "block h-1.5 rounded-full transition-all duration-300",
+                  index === active ? "w-5 bg-gold-deep" : "w-1.5 bg-line-strong hover:bg-muted"
+                )}
+              />
+            </button>
           ))}
         </div>
       </div>
