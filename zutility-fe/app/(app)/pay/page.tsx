@@ -31,6 +31,7 @@ import { apiGet, apiPost } from "@/lib/api"
 import {
   CreateGiftResponse,
   CreateIntentResponse,
+  CreateOrderRequest,
   CreateOrderResponse,
   DispatchKeysResponse,
   SealedValidateResponse,
@@ -434,7 +435,7 @@ export default function PayPage() {
         return
       }
 
-      const payload = {
+      const payload: CreateOrderRequest = {
         utility_type: categoryUtilityType(productCategory),
         utility_slug: product.slug,
         service_ref: reference,
