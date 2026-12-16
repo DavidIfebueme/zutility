@@ -3655,11 +3655,7 @@ pub async fn create_notification(
 
 fn order_email_type(notification_type: &str) -> Option<&'static str> {
     match notification_type {
-        "payment_detected" => Some("payment_detected"),
         "order_completed" => Some("completed"),
-        "order_failed" => Some("failed"),
-        "order_flagged" => Some("flagged"),
-        "order_reversed" => Some("reversed"),
         _ => None,
     }
 }

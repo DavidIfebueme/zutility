@@ -107,7 +107,7 @@ async fn insert_dispatching_order(pool: &PgPool, user_id: Uuid) -> Uuid {
 }
 
 #[tokio::test]
-async fn notifications_dedupe_and_enqueue_emails_once() {
+async fn notifications_dedupe_and_enqueue_completed_email_once() {
     let Some(pool) = support::pool().await else {
         return;
     };
@@ -143,7 +143,43 @@ async fn notifications_dedupe_and_enqueue_emails_once() {
             .await
             .expect("notification count");
     assert_eq!(notifications, 1);
+    let emails: i64 = sqlx::query_scalar("SELECT count(*) FROM order_emails WHERE order_id = $1")
+        .bind(order_id)
+        .fetch_one(&pool)
+        .await
+        .expect("email count");
+    assert_eq!(emails, 0, "payment_detected must not enqueue an email");
 
+    db::create_notification(
+        &pool,
+        session.user_id,
+        Some(order_id),
+        "order_completed",
+        "Order completed",
+        "Delivered",
+        json!({}),
+    )
+    .await
+    .expect("completed notification");
+    db::create_notification(
+        &pool,
+        session.user_id,
+        Some(order_id),
+        "order_completed",
+        "Order completed again",
+        "Delivered again",
+        json!({}),
+    )
+    .await
+    .expect("duplicate completed notification");
+
+    let notifications: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM notifications WHERE order_id = $1")
+            .bind(order_id)
+            .fetch_one(&pool)
+            .await
+            .expect("notification count");
+    assert_eq!(notifications, 2);
     let email: (String, String, String) =
         sqlx::query_as("SELECT email_type, to_email, status FROM order_emails WHERE order_id = $1")
             .bind(order_id)
@@ -155,7 +191,7 @@ async fn notifications_dedupe_and_enqueue_emails_once() {
         .fetch_one(&pool)
         .await
         .expect("user email");
-    assert_eq!(email.0, "payment_detected");
+    assert_eq!(email.0, "completed");
     assert_eq!(email.1, expected_email);
     assert_eq!(email.2, "pending");
 
@@ -170,13 +206,17 @@ async fn notifications_dedupe_and_enqueue_emails_once() {
     )
     .await
     .expect("unmapped notification");
-    let notifications: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM notifications WHERE order_id = $1")
-            .bind(order_id)
-            .fetch_one(&pool)
-            .await
-            .expect("notification count");
-    assert_eq!(notifications, 2);
+    db::create_notification(
+        &pool,
+        session.user_id,
+        Some(order_id),
+        "order_failed",
+        "Order failed",
+        "Failed",
+        json!({}),
+    )
+    .await
+    .expect("failed notification");
     let emails: i64 = sqlx::query_scalar("SELECT count(*) FROM order_emails WHERE order_id = $1")
         .bind(order_id)
         .fetch_one(&pool)
@@ -276,19 +316,10 @@ async fn order_email_outbox_retries_requeues_and_guards_terminal_updates() {
         .expect("outbox status");
     assert_eq!(status, "failed");
 
-    db::create_notification(
-        &pool,
-        session.user_id,
-        Some(order_id),
-        "order_failed",
-        "Order failed",
-        "Failed",
-        json!({}),
-    )
-    .await
-    .expect("failed notification");
     let second_id: Uuid = sqlx::query_scalar(
-        "SELECT id FROM order_emails WHERE order_id = $1 AND email_type = 'failed'",
+        "INSERT INTO order_emails (order_id, email_type, to_email, subject, body)
+         VALUES ($1, 'legacy_failed', 'probe@example.com', 'subject', 'body')
+         RETURNING id",
     )
     .bind(order_id)
     .fetch_one(&pool)
@@ -337,19 +368,10 @@ async fn order_email_outbox_retries_requeues_and_guards_terminal_updates() {
     assert!(last_error.is_none());
     assert_eq!(second.attempts, 2);
 
-    db::create_notification(
-        &pool,
-        session.user_id,
-        Some(order_id),
-        "order_flagged",
-        "Order flagged",
-        "Flagged",
-        json!({}),
-    )
-    .await
-    .expect("flagged notification");
     let third_id: Uuid = sqlx::query_scalar(
-        "SELECT id FROM order_emails WHERE order_id = $1 AND email_type = 'flagged'",
+        "INSERT INTO order_emails (order_id, email_type, to_email, subject, body)
+         VALUES ($1, 'legacy_flagged', 'probe@example.com', 'subject', 'body')
+         RETURNING id",
     )
     .bind(order_id)
     .fetch_one(&pool)
