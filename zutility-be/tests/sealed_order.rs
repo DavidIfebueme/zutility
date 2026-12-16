@@ -91,7 +91,7 @@ async fn a_sealed_order_never_stores_the_identifier_in_plaintext() {
 
     let template_id: Uuid = sqlx::query_scalar(
         "SELECT id FROM provider_products
-         WHERE slug = 'mtn' AND country_iso2 = 'NG'
+         WHERE slug = 'ikeja-electric' AND country_iso2 = 'NG'
          LIMIT 1",
     )
     .fetch_one(&pool)
@@ -157,7 +157,7 @@ async fn a_sealed_order_never_stores_the_identifier_in_plaintext() {
         json!({
             "product_id": product_id,
             "country_iso2": "NG",
-            "amount_minor": 10000,
+            "amount_minor": 50000,
             "currency": "NGN",
         }),
     )
@@ -216,6 +216,9 @@ async fn a_sealed_order_never_stores_the_identifier_in_plaintext() {
     .await;
     assert_eq!(status, StatusCode::OK, "validate response: {validation}");
     assert_eq!(validation["valid"], json!(true));
+    assert_eq!(validation["masked_name"], json!("A*a L******e"));
+    assert_eq!(validation["masked_ref"], json!("080******78"));
+    assert!(!validation.to_string().contains("08012345678"));
 
     let masked_ref = validation["masked_ref"]
         .as_str()

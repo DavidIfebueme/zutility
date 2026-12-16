@@ -43,6 +43,7 @@ import type {
   CatalogueVariationItem,
 } from "@/lib/types"
 import { formatAmount, isCurrencyCode } from "@/lib/currency"
+import { amountToMinor } from "@/lib/money"
 import {
   categoriesWithProducts,
   categoryLabel,
@@ -117,6 +118,43 @@ async function orderIdempotencyKey(nonce: string, logical: string): Promise<stri
   return `${nonce}-${hash.toString(16).padStart(8, "0")}`
 }
 
+interface SealedCheckState {
+  logical: string
+  intentId: string
+  kid: string
+  enc: string
+  ciphertext: string
+  validation: SealedValidateResponse
+  expiresAt: string
+}
+
+function sealedLogicalKey(
+  productId: string,
+  countryIso2: string,
+  variationCode: string | null,
+  amountMinor: number,
+  currency: string,
+  reference: string,
+  inputs: Record<string, string>
+): string {
+  return JSON.stringify({
+    product_id: productId,
+    country_iso2: countryIso2,
+    variation_code: variationCode ?? null,
+    amount_minor: amountMinor,
+    currency,
+    service_ref: reference,
+    inputs: Object.fromEntries(
+      Object.entries(inputs).sort(([left], [right]) => left.localeCompare(right))
+    ),
+  })
+}
+
+function sealedCheckFresh(check: SealedCheckState): boolean {
+  const expiresAt = Date.parse(check.expiresAt)
+  return Number.isFinite(expiresAt) && expiresAt > Date.now() + 10_000
+}
+
 export default function PayPage() {
   const router = useRouter()
   const { setActiveOrder } = useOrderStore()
@@ -139,8 +177,16 @@ export default function PayPage() {
   const [amountError, setAmountError] = React.useState<string | null>(null)
   const [validating, setValidating] = React.useState(false)
   const [validated, setValidated] = React.useState<UtilityValidateResponse | null>(null)
+  const [sealedCheck, setSealedCheck] = React.useState<SealedCheckState | null>(null)
+  const [sealedCheckError, setSealedCheckError] = React.useState<string | null>(null)
   const [isLoading, setIsLoading] = React.useState(false)
   const submittingRef = React.useRef(false)
+  const validatingRef = React.useRef(false)
+  const validationGenerationRef = React.useRef(0)
+  const pendingSealedRef = React.useRef<{
+    logical: string
+    promise: Promise<SealedCheckState>
+  } | null>(null)
   const idempotencyNonceRef = React.useRef("")
   const [isGift, setIsGift] = React.useState(false)
   const [giftMessage, setGiftMessage] = React.useState("")
@@ -167,6 +213,27 @@ export default function PayPage() {
   const requiredNames = product ? requiredFieldNames(product) : []
   const usesRequiredFields = requiredNames.length > 0
   const primaryReference = usesRequiredFields ? inputs[requiredNames[0]] ?? "" : serviceRef
+  const sealedValidationSupported =
+    Boolean(product?.sealed_dispatch) &&
+    country?.iso2 === "NG" &&
+    !isGift &&
+    (productCategory === "electricity" ||
+      ["dstv", "gotv", "startimes"].includes(product?.slug ?? ""))
+  const normalizedInputs = React.useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(inputs)
+          .map(([name, value]) => [name, value.trim()])
+          .filter(([, value]) => value.length > 0)
+      ),
+    [inputs]
+  )
+  const clearValidation = React.useCallback(() => {
+    validationGenerationRef.current += 1
+    setValidated(null)
+    setSealedCheck(null)
+    setSealedCheckError(null)
+  }, [])
 
   React.useEffect(() => {
     if (new URLSearchParams(window.location.search).get("gift") !== "1") return
@@ -226,8 +293,8 @@ export default function PayPage() {
     setVariationCode(null)
     setAmountInput("")
     setAmountError(null)
-    setValidated(null)
-  }, [])
+    clearValidation()
+  }, [clearValidation])
 
   const chooseCountry = (iso2: string) => {
     setCountryIso(iso2)
@@ -246,7 +313,7 @@ export default function PayPage() {
     setServiceRef("")
     setInputs({})
     setVariationCode(null)
-    setValidated(null)
+    clearValidation()
     setAmountError(null)
     if (next.amount_kind === "fixed") {
       setAmountInput(next.amount_min ?? "")
@@ -258,6 +325,7 @@ export default function PayPage() {
   }
 
   const toggleGift = (next: boolean) => {
+    clearValidation()
     setIsGift(next)
     if (next) {
       const nigeria = countries.find((item) => item.iso2 === "NG")
@@ -292,6 +360,100 @@ export default function PayPage() {
 
   const refWarning = product ? networkWarning(primaryReference, product.slug) : null
 
+  const performSealedValidation = async (
+    reference: string,
+    values: Record<string, string>,
+    amountMinor: number
+  ): Promise<SealedCheckState> => {
+    if (!product || !country || !user?.id) {
+      throw new Error("Sign in again to continue")
+    }
+    const { buildAad, sealPayload } = await import("@/lib/sealed")
+    const keys = await apiGet<DispatchKeysResponse>("/api/v1/dispatch/keys")
+    const key = keys.keys[0]
+    if (!key) {
+      throw new Error("Sealed payments are unavailable for this service right now.")
+    }
+    const intent = await apiPost<CreateIntentResponse>("/api/v1/orders/intent", {
+      product_id: product.id,
+      country_iso2: country.iso2,
+      variation_code: variationCode ?? undefined,
+      amount_minor: amountMinor,
+      currency: product.currency,
+    })
+    const aad = buildAad({
+      intentId: intent.intent_id,
+      nonceHex: intent.nonce,
+      userId: user.id,
+      productId: product.id,
+      utilitySlug: product.slug,
+      countryIso2: country.iso2,
+      variationCode,
+      meterType: null,
+      amountMinor: intent.amount_minor,
+      currency: product.currency,
+      kid: intent.kid,
+      intentCreatedAt: intent.intent_created_at,
+    })
+    const sealed = await sealPayload(key.seal_public_key, aad, {
+      service_ref: reference,
+      inputs: values,
+    })
+    const validation = await apiPost<SealedValidateResponse>("/api/v1/dispatch/validate", {
+      intent_id: intent.intent_id,
+      kid: intent.kid,
+      enc: sealed.enc,
+      ciphertext: sealed.ciphertext,
+    })
+    return {
+      logical: sealedLogicalKey(
+        product.id,
+        country.iso2,
+        variationCode,
+        amountMinor,
+        product.currency,
+        reference,
+        values
+      ),
+      intentId: intent.intent_id,
+      kid: intent.kid,
+      enc: sealed.enc,
+      ciphertext: sealed.ciphertext,
+      validation,
+      expiresAt: validation.expires_at,
+    }
+  }
+
+  const validateSealed = (
+    reference: string,
+    values: Record<string, string>,
+    amountMinor: number
+  ): Promise<SealedCheckState> => {
+    const logical =
+      product && country
+        ? sealedLogicalKey(
+            product.id,
+            country.iso2,
+            variationCode,
+            amountMinor,
+            product.currency,
+            reference,
+            values
+          )
+        : ""
+    if (pendingSealedRef.current?.logical === logical) {
+      return pendingSealedRef.current.promise
+    }
+    let promise: Promise<SealedCheckState>
+    promise = performSealedValidation(reference, values, amountMinor).finally(() => {
+      if (pendingSealedRef.current?.promise === promise) {
+        pendingSealedRef.current = null
+      }
+    })
+    pendingSealedRef.current = { logical, promise }
+    return promise
+  }
+
   const handleValidate = async () => {
     if (!product || !primaryReference.trim()) return
     const reference = isPhoneField(product) ? normalizePhone(primaryReference) : primaryReference.trim()
@@ -299,8 +461,40 @@ export default function PayPage() {
       toast.error(INVALID_PHONE_MESSAGE)
       return
     }
+    if (validatingRef.current) return
+    validatingRef.current = true
     setValidating(true)
     try {
+      if (sealedValidationSupported) {
+        const validationSelection = resolveAmount(product, variationCode, amountInput)
+        if (!validationSelection.amount) {
+          setAmountError(validationSelection.error)
+          toast.error(validationSelection.error ?? "Enter an amount")
+          return
+        }
+        const generation = validationGenerationRef.current
+        setSealedCheck(null)
+        setSealedCheckError(null)
+        const check = await validateSealed(
+          reference,
+          normalizedInputs,
+          amountToMinor(validationSelection.amount, product.currency)
+        )
+        if (generation !== validationGenerationRef.current) return
+        setSealedCheck(check)
+        if (!check.validation.valid) {
+          toast.error("That account did not validate")
+          return
+        }
+        setAmountError(null)
+        toast.success(
+          check.validation.masked_name
+            ? `Account name: ${check.validation.masked_name}`
+            : "Account number validated"
+        )
+        return
+      }
+
       const result = await apiPost<UtilityValidateResponse>(
         `/api/v1/utilities/${product.slug}/validate`,
         { reference }
@@ -322,10 +516,22 @@ export default function PayPage() {
             : "Account number validated"
       )
     } catch (error) {
+      if (sealedValidationSupported) {
+        setSealedCheckError("We could not check that account right now. Try again in a moment.")
+      }
       toast.error(error instanceof Error ? error.message : "Validation failed")
     } finally {
+      validatingRef.current = false
       setValidating(false)
     }
+  }
+
+  const handleReferenceBlur = () => {
+    if (!product || !sealedValidationSupported || isGift || isLoading || validatingRef.current) return
+    if (sealedCheck || validated || sealedCheckError) return
+    if (primaryReference.trim().length < 6) return
+    if (!resolveAmount(product, variationCode, amountInput).amount) return
+    void handleValidate()
   }
 
   const submit = async (event: React.FormEvent) => {
@@ -378,12 +584,6 @@ export default function PayPage() {
       fallbackReference = normalized
     }
 
-    const trimmedInputs = Object.fromEntries(
-      Object.entries(inputs)
-        .map(([name, value]) => [name, value.trim()])
-        .filter(([, value]) => value.length > 0)
-    )
-
     if (submittingRef.current) return
     submittingRef.current = true
     setIsLoading(true)
@@ -411,7 +611,7 @@ export default function PayPage() {
                 amount,
                 currency: product.currency,
                 reference,
-                inputs: trimmedInputs,
+                inputs: normalizedInputs,
               }
         )
       )
@@ -444,7 +644,7 @@ export default function PayPage() {
         country_iso2: country.iso2,
         variation_code: variationCode ?? undefined,
         settlement: { currency: product.currency, amount },
-        inputs: trimmedInputs,
+        inputs: normalizedInputs,
       }
 
       if (product.sealed_dispatch) {
@@ -453,62 +653,57 @@ export default function PayPage() {
           return
         }
 
-        const { amountToMinor, buildAad, sealPayload } = await import("@/lib/sealed")
-        const keys = await apiGet<DispatchKeysResponse>("/api/v1/dispatch/keys")
-        const key = keys.keys[0]
-        if (!key) {
-          toast.error("Sealed payments are unavailable for this service right now.")
+        const amountMinor = amountToMinor(amount, product.currency)
+        const logical = sealedLogicalKey(
+          product.id,
+          country.iso2,
+          variationCode,
+          amountMinor,
+          product.currency,
+          reference,
+          normalizedInputs
+        )
+        const cached =
+          sealedCheck && sealedCheck.logical === logical && sealedCheckFresh(sealedCheck)
+            ? sealedCheck
+            : null
+        if (cached && !cached.validation.valid) {
+          toast.error("That account did not validate")
           return
         }
 
-        const intent = await apiPost<CreateIntentResponse>("/api/v1/orders/intent", {
-          product_id: product.id,
-          country_iso2: country.iso2,
-          variation_code: variationCode ?? undefined,
-          amount_minor: amountToMinor(amount, product.currency),
-          currency: product.currency,
-        })
-
-        const aad = buildAad({
-          intentId: intent.intent_id,
-          nonceHex: intent.nonce,
-          userId: user.id,
-          productId: product.id,
-          utilitySlug: product.slug,
-          countryIso2: country.iso2,
-          variationCode: variationCode,
-          meterType: null,
-          amountMinor: intent.amount_minor,
-          currency: product.currency,
-          kid: intent.kid,
-          intentCreatedAt: intent.intent_created_at,
-        })
-
-        const sealed = await sealPayload(key.seal_public_key, aad, {
-          service_ref: reference,
-          inputs: trimmedInputs,
-        })
-
-        const validation = await apiPost<SealedValidateResponse>("/api/v1/dispatch/validate", {
-          intent_id: intent.intent_id,
-          kid: intent.kid,
-          enc: sealed.enc,
-          ciphertext: sealed.ciphertext,
-        })
-        if (!validation.valid) {
+        let check = cached
+        if (!check) {
+          const generation = validationGenerationRef.current
+          setValidating(true)
+          setSealedCheckError(null)
+          try {
+            check = await validateSealed(reference, normalizedInputs, amountMinor)
+            if (generation !== validationGenerationRef.current) {
+              throw new Error("The form changed while checking the account. Try again.")
+            }
+            setSealedCheck(check)
+          } catch (error) {
+            setSealedCheckError("We could not check that account right now. Try again in a moment.")
+            throw error
+          } finally {
+            setValidating(false)
+          }
+        }
+        if (!check.validation.valid) {
           toast.error("That account did not validate")
           return
         }
 
         const sealedOrder = await apiPost<CreateOrderResponse>("/api/v1/orders/create", {
-          intent_id: intent.intent_id,
-          kid: intent.kid,
-          enc: sealed.enc,
-          ciphertext: sealed.ciphertext,
-          valid: validation.valid,
-          masked_ref: validation.masked_ref,
-          masked_name: validation.masked_name ?? undefined,
-          attestation: validation.attestation,
+          intent_id: check.intentId,
+          kid: check.kid,
+          enc: check.enc,
+          ciphertext: check.ciphertext,
+          valid: check.validation.valid,
+          masked_ref: check.validation.masked_ref,
+          masked_name: check.validation.masked_name ?? undefined,
+          attestation: check.validation.attestation,
           zec_address_type: "shielded",
           idempotency_key: idempotencyKey,
         })
@@ -725,15 +920,27 @@ export default function PayPage() {
                 <div className="space-y-2">
                   <div className="flex items-baseline justify-between">
                     <span className="text-[13px] font-medium text-ink">Check the account</span>
-                    {country?.iso2 === "NG" && primaryReference.trim().length >= 5 && !product.sealed_dispatch && (
+                    {(sealedValidationSupported
+                      ? primaryReference.trim().length >= 6
+                      : country?.iso2 === "NG" &&
+                        primaryReference.trim().length >= 5 &&
+                        !product.sealed_dispatch) && (
                       <button
                         type="button"
                         onClick={handleValidate}
-                        disabled={validating}
+                        disabled={validating || isLoading}
                         className="flex items-center gap-1 text-[12px] text-gold-deep u-link disabled:opacity-50"
                       >
                         {validating && <Loader2 className="h-3 w-3 animate-spin" />}
-                        {validated ? "Check again" : isSchoolFees ? "Look up the RRR" : "Check the account"}
+                        {sealedValidationSupported
+                          ? sealedCheck
+                            ? "Check again"
+                            : "Check the account"
+                          : validated
+                            ? "Check again"
+                            : isSchoolFees
+                              ? "Look up the RRR"
+                              : "Check the account"}
                       </button>
                     )}
                   </div>
@@ -742,19 +949,59 @@ export default function PayPage() {
                     serviceRef={serviceRef}
                     onServiceRefChange={(value) => {
                       setServiceRef(value)
-                      setValidated(null)
+                      clearValidation()
                       if (isSchoolFees) setAmountInput("")
                     }}
+                    onServiceRefBlur={handleReferenceBlur}
                     inputs={inputs}
-                    onInputChange={(name, value) =>
+                    onInputChange={(name, value) => {
                       setInputs((current) => ({ ...current, [name]: value }))
-                    }
+                      clearValidation()
+                    }}
                   />
                   {refWarning && (
                     <p className="flex items-start gap-1.5 text-[12px] text-gold-deep">
                       <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                       {refWarning}
                     </p>
+                  )}
+                  {sealedValidationSupported && validating && (
+                    <p
+                      className="flex items-center gap-1.5 text-[12px] text-muted"
+                      role="status"
+                      aria-live="polite"
+                    >
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Checking the account with the provider…
+                    </p>
+                  )}
+                  {sealedValidationSupported && !validating && sealedCheck?.validation.valid && (
+                    <p
+                      className="flex items-center gap-1.5 text-[12px] text-green"
+                      role="status"
+                      aria-live="polite"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      {sealedCheck.validation.masked_name
+                        ? `Account name: ${sealedCheck.validation.masked_name}`
+                        : `Account ${sealedCheck.validation.masked_ref} validated`}
+                    </p>
+                  )}
+                  {sealedValidationSupported &&
+                    !validating &&
+                    sealedCheck &&
+                    !sealedCheck.validation.valid && (
+                      <p
+                        className="flex items-center gap-1.5 text-[12px] text-rust"
+                        role="status"
+                        aria-live="polite"
+                      >
+                        <Info className="h-3.5 w-3.5" />
+                        That account did not validate. Check the number and try again.
+                      </p>
+                    )}
+                  {sealedValidationSupported && sealedCheckError && (
+                    <p className="text-[12px] text-rust">{sealedCheckError}</p>
                   )}
                   {isSchoolFees && !validated && (
                     <p className="text-[12px] text-muted">
@@ -802,11 +1049,13 @@ export default function PayPage() {
                   onVariationChange={(code) => {
                     setVariationCode(code)
                     setAmountError(null)
+                    clearValidation()
                   }}
                   amount={amountInput}
                   onAmountChange={(value) => {
                     setAmountInput(value)
                     setAmountError(null)
+                    clearValidation()
                   }}
                   error={amountError}
                 />

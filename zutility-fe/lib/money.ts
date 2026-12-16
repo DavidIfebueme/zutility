@@ -47,3 +47,12 @@ export function formatDisplay(display: DisplayMoney, nairaAmount: number): Displ
 
   return { text: formatAmount(nairaAmount, 'NGN'), marker: 'NGN' }
 }
+
+export function amountToMinor(amount: string, currency: string): number {
+  const exponent = currency.toUpperCase() === 'XOF' ? 0 : 2
+  const value = Number(amount)
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error('Enter an amount')
+  }
+  return Math.round(value * 10 ** exponent)
+}

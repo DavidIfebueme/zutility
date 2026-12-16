@@ -10,6 +10,7 @@ interface ProductFieldsProps {
   onServiceRefChange: (value: string) => void
   inputs: Record<string, string>
   onInputChange: (name: string, value: string) => void
+  onServiceRefBlur?: () => void
   disabled?: boolean
 }
 
@@ -19,6 +20,7 @@ export function ProductFields({
   onServiceRefChange,
   inputs,
   onInputChange,
+  onServiceRefBlur,
   disabled,
 }: ProductFieldsProps) {
   const fields = requiredFieldNames(product)
@@ -26,7 +28,7 @@ export function ProductFields({
   if (fields.length > 0) {
     return (
       <div className="space-y-3">
-        {fields.map((name) => (
+        {fields.map((name, index) => (
           <div key={name} className="space-y-1.5">
             <label htmlFor={`field-${name}`} className="text-[13px] font-medium text-ink">
               {fieldLabel(product, name)}
@@ -35,6 +37,7 @@ export function ProductFields({
               id={`field-${name}`}
               value={inputs[name] ?? ""}
               onChange={(event) => onInputChange(name, event.target.value)}
+              onBlur={index === 0 ? onServiceRefBlur : undefined}
               placeholder={fieldLabel(product, name)}
               autoComplete="off"
               disabled={disabled}
@@ -55,6 +58,7 @@ export function ProductFields({
           id="serviceRef"
           value={serviceRef}
           onChange={(event) => onServiceRefChange(event.target.value)}
+          onBlur={onServiceRefBlur}
           placeholder={product.service_ref_placeholder}
           autoComplete="off"
           disabled={disabled}
