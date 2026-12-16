@@ -518,7 +518,7 @@ pub async fn create_order_intent(
     Extension(auth_user): Extension<crate::http::mw::AuthenticatedUser>,
     Json(payload): Json<CreateIntentRequest>,
 ) -> Result<Json<CreateIntentResponse>, ApiError> {
-    enforce_validate_velocity(&state, auth_user.user_id).await?;
+    enforce_intent_velocity(&state, auth_user.user_id).await?;
 
     if payload.amount_minor <= 0 {
         return Err(ApiError::bad_request("amount_minor must be greater than 0"));
@@ -1325,10 +1325,13 @@ async fn release_service_ref_velocity(
     }
 }
 
-async fn enforce_validate_velocity(state: &HttpState, user_id: Uuid) -> Result<(), ApiError> {
+async fn enforce_velocity_bucket(
+    state: &HttpState,
+    key: String,
+    limit: usize,
+) -> Result<(), ApiError> {
     let now = Utc::now();
     let cutoff = now - Duration::minutes(60);
-    let key = user_id.to_string();
 
     let mut tracker = state.validate_velocity.write().await;
     if tracker.len() > 10_000 {
@@ -1337,7 +1340,7 @@ async fn enforce_validate_velocity(state: &HttpState, user_id: Uuid) -> Result<(
     let entries = tracker.entry(key).or_default();
     entries.retain(|timestamp| *timestamp >= cutoff);
 
-    if entries.len() >= 30 {
+    if entries.len() >= limit {
         return Err(ApiError::too_many_requests(
             "too many lookups, try again later",
         ));
@@ -1345,6 +1348,14 @@ async fn enforce_validate_velocity(state: &HttpState, user_id: Uuid) -> Result<(
 
     entries.push(now);
     Ok(())
+}
+
+async fn enforce_validate_velocity(state: &HttpState, user_id: Uuid) -> Result<(), ApiError> {
+    enforce_velocity_bucket(state, format!("validate:{user_id}"), 30).await
+}
+
+async fn enforce_intent_velocity(state: &HttpState, user_id: Uuid) -> Result<(), ApiError> {
+    enforce_velocity_bucket(state, format!("intent:{user_id}"), 60).await
 }
 
 #[utoipa::path(

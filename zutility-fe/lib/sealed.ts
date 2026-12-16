@@ -84,15 +84,6 @@ export function fromBase64(value: string): Uint8Array {
   return bytes
 }
 
-export function amountToMinor(amount: string, currency: string): number {
-  const exponent = currency.toUpperCase() === 'XOF' ? 0 : 2
-  const value = Number(amount)
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new Error('Enter an amount')
-  }
-  return Math.round(value * 10 ** exponent)
-}
-
 export async function sealPayload(
   publicKeyBase64: string,
   aad: Uint8Array,

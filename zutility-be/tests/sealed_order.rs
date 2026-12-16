@@ -91,15 +91,15 @@ async fn a_sealed_order_never_stores_the_identifier_in_plaintext() {
 
     let template_id: Uuid = sqlx::query_scalar(
         "SELECT id FROM provider_products
-         WHERE slug = 'mtn' AND country_iso2 = 'NG'
+         WHERE slug = 'ikeja-electric' AND country_iso2 = 'NG'
          LIMIT 1",
     )
     .fetch_one(&pool)
     .await
-    .expect("mtn product");
+    .expect("ikeja product");
 
     let product_id = Uuid::new_v4();
-    let slug = format!("mtn-sealed-{}", product_id.simple());
+    let slug = format!("ikeja-sealed-{}", product_id.simple());
     sqlx::query(
         "INSERT INTO provider_products (
             id, provider, failover_provider, provider_product_id, country_iso2,
@@ -111,7 +111,7 @@ async fn a_sealed_order_never_stores_the_identifier_in_plaintext() {
             operator_name, enabled, synced_at, sealed_dispatch
          )
          SELECT $1, 'vtpass', NULL, $3, country_iso2,
-                utility_type, utility_category, $4, 'MTN sealed test',
+                utility_type, utility_category, $4, 'Ikeja sealed test',
                 descriptor, icon_key, service_ref_label, service_ref_placeholder,
                 service_ref_pattern, quick_amounts, amount_kind, amount_min, amount_max,
                 amount_increment, destination_currency, fulfilment_kind, wholesale_rate,
@@ -157,7 +157,7 @@ async fn a_sealed_order_never_stores_the_identifier_in_plaintext() {
         json!({
             "product_id": product_id,
             "country_iso2": "NG",
-            "amount_minor": 10000,
+            "amount_minor": 50000,
             "currency": "NGN",
         }),
     )
@@ -193,7 +193,7 @@ async fn a_sealed_order_never_stores_the_identifier_in_plaintext() {
     .encode();
 
     let plaintext = serde_json::to_vec(&SealedPlaintext {
-        service_ref: String::from("08012345678"),
+        service_ref: String::from("54012345678"),
         inputs: BTreeMap::new(),
     })
     .expect("plaintext");
@@ -216,6 +216,9 @@ async fn a_sealed_order_never_stores_the_identifier_in_plaintext() {
     .await;
     assert_eq!(status, StatusCode::OK, "validate response: {validation}");
     assert_eq!(validation["valid"], json!(true));
+    assert_eq!(validation["masked_name"], json!("A*a L******e"));
+    assert_eq!(validation["masked_ref"], json!("540******78"));
+    assert!(!validation.to_string().contains("54012345678"));
 
     let masked_ref = validation["masked_ref"]
         .as_str()
@@ -279,7 +282,7 @@ async fn a_sealed_order_never_stores_the_identifier_in_plaintext() {
     assert!(sealed.is_some(), "sealed reference is missing");
     assert_eq!(masked.as_deref(), Some(masked_ref.as_str()));
     assert!(
-        !dump.contains("08012345678"),
+        !dump.contains("54012345678"),
         "the order dump contains the plaintext identifier"
     );
 
