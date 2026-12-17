@@ -63,6 +63,8 @@ import { networkWarning } from "@/lib/network"
 import { INVALID_PHONE_MESSAGE, normalizePhone } from "@/lib/phone"
 import { brandIconForSlug } from "@/lib/brand-logo"
 import { loadCatalogue } from "@/lib/catalogue-cache"
+import { PaymentPausedNotice } from "@/components/payment-paused"
+import { PAYMENTS_PAUSED } from "@/lib/maintenance"
 
 const GIFT_MAX_NGN = 100_000
 const GIFT_WINDOWS = [
@@ -156,6 +158,18 @@ function sealedCheckFresh(check: SealedCheckState): boolean {
 }
 
 export default function PayPage() {
+  if (PAYMENTS_PAUSED) {
+    return (
+      <div className="mx-auto max-w-3xl">
+        <PaymentPausedNotice />
+      </div>
+    )
+  }
+
+  return <PayPageForm />
+}
+
+function PayPageForm() {
   const router = useRouter()
   const { setActiveOrder } = useOrderStore()
   const { user } = useAuthStore()
