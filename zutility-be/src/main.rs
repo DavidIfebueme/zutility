@@ -9,8 +9,8 @@ use zutility_be::{
     config::{AppConfig, AppEnv, ZcashBackend},
     http,
     integrations::zcash::{
-        MockZcashClient, ZcashClient, ZcashRpcAdapter, ZcashRpcClient, ZingoClient,
-        validate_backend, validate_rpc_socket_policy, validate_runtime_network_policy,
+        LibrustzcashClient, MockZcashClient, ZcashClient, ZcashRpcAdapter, ZcashRpcClient,
+        ZingoClient, validate_backend, validate_rpc_socket_policy, validate_runtime_network_policy,
     },
     observability, runtime,
 };
@@ -88,6 +88,69 @@ async fn main() -> Result<()> {
                     tracing::error!(
                         timeout_secs,
                         "zingolib client initialization timed out — starting without zcash client"
+                    );
+                    None
+                }
+            }
+        }
+        ZcashBackend::Librustzcash => {
+            tracing::info!(
+                indexer = %config.zcash_indexer_uri(),
+                wallet_dir = %config.zcash_wallet_dir,
+                "initializing librustzcash backend"
+            );
+            let indexer_uri = config.zcash_indexer_uri();
+            let timeout_secs = config.zcash_init_timeout_seconds;
+            match timeout(
+                Duration::from_secs(timeout_secs),
+                LibrustzcashClient::new(
+                    &indexer_uri,
+                    &config.zcash_wallet_dir,
+                    &config.zcash_seed_file,
+                    config.zcash_network.clone(),
+                    config.zcash_wallet_birthday,
+                    config.zcash_sync_retries,
+                    config.zcash_sync_retry_delay_ms,
+                ),
+            )
+            .await
+            {
+                Ok(Ok(client)) => {
+                    let info = client
+                        .get_blockchain_info()
+                        .await
+                        .context("indexer blockchain info failed")?;
+                    let expected_chain = config.zcash_network.expected_chain();
+                    if info.chain != expected_chain {
+                        anyhow::bail!(
+                            "indexer reports chain '{}' but ZCASH_NETWORK expects '{}'; refusing to start",
+                            info.chain,
+                            expected_chain
+                        );
+                    }
+                    tracing::info!(
+                        chain = %info.chain,
+                        height = info.blocks,
+                        "librustzcash client initialized and synced successfully"
+                    );
+                    Some(Arc::new(client))
+                }
+                Ok(Err(error)) if matches!(config.app_env, AppEnv::Prod) => {
+                    return Err(error.context("librustzcash client initialization failed"));
+                }
+                Ok(Err(error)) => {
+                    tracing::error!(error = %error, "librustzcash client initialization failed — starting without zcash client");
+                    None
+                }
+                Err(_) if matches!(config.app_env, AppEnv::Prod) => {
+                    anyhow::bail!(
+                        "librustzcash client initialization timed out after {timeout_secs}s"
+                    );
+                }
+                Err(_) => {
+                    tracing::error!(
+                        timeout_secs,
+                        "librustzcash client initialization timed out — starting without zcash client"
                     );
                     None
                 }

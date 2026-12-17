@@ -1,4 +1,5 @@
 pub mod client_trait;
+pub mod librustzcash_client;
 pub mod mock_client;
 pub mod rpc_adapter;
 pub mod zingo_client;
@@ -15,6 +16,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 pub use client_trait::ZcashClient;
+pub use librustzcash_client::LibrustzcashClient;
 pub use mock_client::MockZcashClient;
 pub use rpc_adapter::ZcashRpcAdapter;
 pub use zingo_client::ZingoClient;
@@ -500,13 +502,13 @@ pub fn validate_runtime_network_policy(config: &AppConfig) -> Result<()> {
 
 pub fn validate_backend(config: &AppConfig) -> Result<()> {
     match &config.zcash_backend {
-        ZcashBackend::Zingolib => Ok(()),
+        ZcashBackend::Zingolib | ZcashBackend::Librustzcash => Ok(()),
         ZcashBackend::Mock if matches!(config.app_env, AppEnv::Prod) => anyhow::bail!(
-            "production must set ZCASH_BACKEND=zingolib; the mock backend is not allowed"
+            "production must set ZCASH_BACKEND to a real wallet backend; the mock backend is not allowed"
         ),
         ZcashBackend::Mock => Ok(()),
         ZcashBackend::Rpc => anyhow::bail!(
-            "the zcashd RPC backend cannot scan wallet payments; use ZCASH_BACKEND=zingolib"
+            "the zcashd RPC backend cannot scan wallet payments; use ZCASH_BACKEND=librustzcash"
         ),
     }
 }
@@ -514,7 +516,9 @@ pub fn validate_backend(config: &AppConfig) -> Result<()> {
 pub fn validate_rpc_socket_policy(config: &AppConfig) -> Result<()> {
     if matches!(
         config.zcash_backend,
-        crate::config::ZcashBackend::Zingolib | crate::config::ZcashBackend::Mock
+        crate::config::ZcashBackend::Zingolib
+            | crate::config::ZcashBackend::Librustzcash
+            | crate::config::ZcashBackend::Mock
     ) {
         return Ok(());
     }

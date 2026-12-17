@@ -171,7 +171,7 @@ fn start_order_orchestrator(state: HttpState, pool: PgPool) {
                         if consecutive_sync_failures > 0 {
                             tracing::info!(
                                 previous_failures = consecutive_sync_failures,
-                                "zingolib sync recovered after failures"
+                                "zcash wallet sync recovered after failures"
                             );
                         }
                         consecutive_sync_failures = 0;
@@ -182,13 +182,13 @@ fn start_order_orchestrator(state: HttpState, pool: PgPool) {
                             tracing::error!(
                                 consecutive_failures = consecutive_sync_failures,
                                 error = %error,
-                                "zingolib sync has failed consecutively — indexer may be down"
+                                "zcash wallet sync has failed consecutively — indexer may be down"
                             );
                         } else {
                             tracing::warn!(
                                 consecutive_failures = consecutive_sync_failures,
                                 error = %error,
-                                "zingolib sync failed during order processing cycle"
+                                "zcash wallet sync failed during order processing cycle"
                             );
                         }
                     }
@@ -280,7 +280,7 @@ fn start_order_orchestrator(state: HttpState, pool: PgPool) {
             if let Some(client) = state.zcash_client.as_ref()
                 && let Err(error) = client.save_wallet().await
             {
-                tracing::warn!(error = %error, "zingolib wallet save failed");
+                tracing::warn!(error = %error, "zcash wallet save failed");
             }
         }
     });

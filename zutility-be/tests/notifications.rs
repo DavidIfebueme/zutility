@@ -395,14 +395,16 @@ async fn notifications_migration_keeps_oldest_and_allows_null_orders() {
     };
     let schema = format!("notif_migration_{}", Uuid::new_v4().simple());
     let mut tx = pool.begin().await.expect("begin migration test");
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
         .execute(tx.as_mut())
         .await
         .expect("create schema");
-    sqlx::query(&format!("SET LOCAL search_path TO {schema}, public"))
-        .execute(tx.as_mut())
-        .await
-        .expect("search path");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SET LOCAL search_path TO {schema}, public"
+    )))
+    .execute(tx.as_mut())
+    .await
+    .expect("search path");
     sqlx::raw_sql(
         "CREATE TABLE users (id UUID PRIMARY KEY);
          CREATE TABLE orders (id UUID PRIMARY KEY);",
