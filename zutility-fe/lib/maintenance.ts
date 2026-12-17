@@ -1,4 +1,4 @@
-export const PAYMENTS_PAUSED = true
+export const PAYMENTS_PAUSED = false
 
 export const PAYMENTS_PAUSED_TITLE = "Zcash payments are paused briefly"
 
