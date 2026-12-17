@@ -466,8 +466,8 @@ impl ZcashClient for ZingoClient {
         Ok(notes)
     }
 
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
+    async fn get_wallet_balance(&self) -> Result<WalletBalanceInfo> {
+        self.get_wallet_balance().await
     }
 
     async fn health_check(&self) -> Result<()> {

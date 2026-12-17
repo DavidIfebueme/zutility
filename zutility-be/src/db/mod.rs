@@ -10,6 +10,10 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+fn safe_query(sql: &str) -> sqlx::query::Query<'static, Postgres, sqlx::postgres::PgArguments> {
+    sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DbProvider {
     Postgres,
@@ -739,7 +743,7 @@ impl DispatchKeyRow {
 }
 
 pub async fn insert_order_intent(pool: &PgPool, intent: &NewOrderIntent) -> Result<OrderIntentRow> {
-    let row = sqlx::query(&format!(
+    let row = safe_query(&format!(
         "INSERT INTO order_intents (
             user_id, nonce, kid, product_id, utility_type, utility_slug, country_iso2,
             variation_code, meter_type, amount_minor, currency, amount_ngn, cost_amount,
@@ -770,7 +774,7 @@ pub async fn insert_order_intent(pool: &PgPool, intent: &NewOrderIntent) -> Resu
 }
 
 pub async fn find_order_intent(pool: &PgPool, id: Uuid) -> Result<Option<OrderIntentRow>> {
-    let row = sqlx::query(&format!(
+    let row = safe_query(&format!(
         "SELECT {ORDER_INTENT_COLUMNS} FROM order_intents WHERE id = $1"
     ))
     .bind(id)
@@ -785,7 +789,7 @@ pub async fn consume_order_intent_tx(
     id: Uuid,
     user_id: Uuid,
 ) -> Result<Option<OrderIntentRow>> {
-    let row = sqlx::query(&format!(
+    let row = safe_query(&format!(
         "UPDATE order_intents
             SET consumed_at = now()
           WHERE id = $1
@@ -1022,7 +1026,7 @@ pub async fn apply_order_status_transition(
 }
 
 pub async fn get_order_by_id(pool: &PgPool, order_id: Uuid) -> Result<Option<OrderRow>> {
-    let row = sqlx::query(&format!("SELECT {ORDER_COLUMNS} FROM orders WHERE id = $1"))
+    let row = safe_query(&format!("SELECT {ORDER_COLUMNS} FROM orders WHERE id = $1"))
         .bind(order_id)
         .fetch_optional(pool)
         .await?;
@@ -1314,7 +1318,7 @@ pub async fn update_order_payment(
     );
 
     if txid.is_some() {
-        sqlx::query(&query)
+        safe_query(&query)
             .bind(confirmations)
             .bind(total_received)
             .bind(order_id)
@@ -1322,7 +1326,7 @@ pub async fn update_order_payment(
             .execute(pool)
             .await?;
     } else {
-        sqlx::query(&query)
+        safe_query(&query)
             .bind(confirmations)
             .bind(total_received)
             .bind(order_id)
@@ -1337,7 +1341,7 @@ pub async fn find_order_by_deposit_address(
     pool: &PgPool,
     address: &str,
 ) -> Result<Option<OrderRow>> {
-    let row = sqlx::query(&format!(
+    let row = safe_query(&format!(
         "SELECT {ORDER_COLUMNS}
          FROM orders
          WHERE deposit_address = $1
@@ -1981,7 +1985,7 @@ pub async fn dispatch_started_at(pool: &PgPool, order_id: Uuid) -> Result<Option
 }
 
 pub async fn list_active_orders(pool: &PgPool) -> Result<Vec<OrderRow>> {
-    let rows = sqlx::query(&format!(
+    let rows = safe_query(&format!(
         "SELECT {ORDER_COLUMNS}
          FROM orders
          WHERE status IN (
@@ -2004,7 +2008,7 @@ pub async fn find_order_by_provider_reference(
     pool: &PgPool,
     reference: &str,
 ) -> Result<Option<OrderRow>> {
-    let rows = sqlx::query(&format!(
+    let rows = safe_query(&format!(
         "SELECT {ORDER_COLUMNS}
          FROM orders
          WHERE (
@@ -2024,7 +2028,7 @@ pub async fn find_order_by_provider_reference(
 }
 
 pub async fn find_order_for_webhook(pool: &PgPool, reference: &str) -> Result<Option<OrderRow>> {
-    let row = sqlx::query(&format!(
+    let row = safe_query(&format!(
         "SELECT {ORDER_COLUMNS}
          FROM orders
          WHERE provider_external_id = $1
@@ -3128,7 +3132,7 @@ pub async fn find_orders_by_user(
     limit: i64,
     offset: i64,
 ) -> Result<Vec<OrderRow>> {
-    let rows = sqlx::query(&format!(
+    let rows = safe_query(&format!(
         "SELECT {ORDER_COLUMNS}
          FROM orders
          WHERE user_id = $1
@@ -3179,7 +3183,7 @@ pub async fn find_order_by_idempotency_key(
     user_id: Uuid,
     key: &str,
 ) -> Result<Option<IdempotentOrder>> {
-    let row = sqlx::query(&format!(
+    let row = safe_query(&format!(
         "SELECT {ORDER_COLUMNS}, idempotency_request_hash
          FROM orders
          WHERE user_id = $1 AND idempotency_key = $2
@@ -4020,7 +4024,7 @@ pub struct ProductVariationRow {
 }
 
 pub async fn find_product_by_id(pool: &PgPool, product_id: Uuid) -> Result<Option<ProductRow>> {
-    let row = sqlx::query(&format!(
+    let row = safe_query(&format!(
         "SELECT {PRODUCT_COLUMNS}
          FROM provider_products p
          JOIN countries c ON c.iso2 = p.country_iso2
@@ -4038,7 +4042,7 @@ pub async fn find_product_by_country_slug(
     country_iso2: &str,
     slug: &str,
 ) -> Result<Option<ProductRow>> {
-    let row = sqlx::query(&format!(
+    let row = safe_query(&format!(
         "SELECT {PRODUCT_COLUMNS}
          FROM provider_products p
          JOIN countries c ON c.iso2 = p.country_iso2
@@ -4085,7 +4089,7 @@ pub async fn list_enabled_products_by_provider(
     pool: &PgPool,
     provider: &str,
 ) -> Result<Vec<ProductRow>> {
-    let rows = sqlx::query(&format!(
+    let rows = safe_query(&format!(
         "SELECT {PRODUCT_COLUMNS}
          FROM provider_products p
          JOIN countries c ON c.iso2 = p.country_iso2

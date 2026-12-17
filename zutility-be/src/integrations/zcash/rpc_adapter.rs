@@ -1,7 +1,7 @@
 use anyhow::Result;
 use async_trait::async_trait;
 
-use super::{BlockchainInfo, ReceivedNote, ZcashClient, ZcashRpcClient};
+use super::{BlockchainInfo, ReceivedNote, WalletBalanceInfo, ZcashClient, ZcashRpcClient};
 
 pub struct ZcashRpcAdapter {
     inner: ZcashRpcClient,
@@ -43,7 +43,7 @@ impl ZcashClient for ZcashRpcAdapter {
         )
     }
 
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
+    async fn get_wallet_balance(&self) -> Result<WalletBalanceInfo> {
+        anyhow::bail!("wallet balance is not supported by the legacy zcashd RPC backend")
     }
 }

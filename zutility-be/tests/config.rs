@@ -60,6 +60,18 @@ fn valid_builder() -> config::ConfigBuilder<config::builder::DefaultState> {
         .expect("set zingo_sync_retries")
         .set_override("zingo_sync_retry_delay_ms", 2000)
         .expect("set zingo_sync_retry_delay_ms")
+        .set_override("zcash_indexer_uri", "https://testnet.zec.rocks")
+        .expect("set zcash_indexer_uri")
+        .set_override("zcash_wallet_dir", "/tmp/zcash-wallet")
+        .expect("set zcash_wallet_dir")
+        .set_override("zcash_seed_file", "/tmp/zcash-seed.txt")
+        .expect("set zcash_seed_file")
+        .set_override("zcash_wallet_birthday", 3601650)
+        .expect("set zcash_wallet_birthday")
+        .set_override("zcash_sync_retries", 3)
+        .expect("set zcash_sync_retries")
+        .set_override("zcash_sync_retry_delay_ms", 2000)
+        .expect("set zcash_sync_retry_delay_ms")
         .set_override("jwt_secret", "jwt_secret")
         .expect("set jwt_secret")
         .set_override("access_token_ttl_minutes", 15)
@@ -179,6 +191,80 @@ fn production_accepts_zingolib_backend() {
 
     let config = AppConfig::from_config(config_map).expect("deserialize config");
     assert!(validate_backend(&config).is_ok());
+}
+
+#[test]
+fn production_accepts_librustzcash_backend() {
+    let config_map = valid_builder()
+        .set_override("app_env", "prod")
+        .expect("set override")
+        .set_override("zcash_backend", "librustzcash")
+        .expect("set override")
+        .build()
+        .expect("build config");
+
+    let config = AppConfig::from_config(config_map).expect("deserialize config");
+    assert!(validate_backend(&config).is_ok());
+    assert!(config.validate().is_ok());
+}
+
+#[test]
+fn librustzcash_requires_seed_file() {
+    let config_map = valid_builder()
+        .set_override("app_env", "prod")
+        .expect("set override")
+        .set_override("zcash_backend", "librustzcash")
+        .expect("set override")
+        .set_override("zcash_seed_file", "")
+        .expect("set override")
+        .build()
+        .expect("build config");
+
+    let config = AppConfig::from_config(config_map).expect("deserialize config");
+    assert!(config.validate().is_err());
+}
+
+#[test]
+fn librustzcash_requires_positive_birthday() {
+    let config_map = valid_builder()
+        .set_override("app_env", "prod")
+        .expect("set override")
+        .set_override("zcash_backend", "librustzcash")
+        .expect("set override")
+        .set_override("zcash_wallet_birthday", 0)
+        .expect("set override")
+        .build()
+        .expect("build config");
+
+    let config = AppConfig::from_config(config_map).expect("deserialize config");
+    assert!(config.validate().is_err());
+}
+
+#[test]
+fn librustzcash_requires_indexer_and_wallet_dir() {
+    let missing_indexer = valid_builder()
+        .set_override("app_env", "prod")
+        .expect("set override")
+        .set_override("zcash_backend", "librustzcash")
+        .expect("set override")
+        .set_override("zcash_indexer_uri", "")
+        .expect("set override")
+        .build()
+        .expect("build config");
+    let config = AppConfig::from_config(missing_indexer).expect("deserialize config");
+    assert!(config.validate().is_err());
+
+    let missing_wallet_dir = valid_builder()
+        .set_override("app_env", "prod")
+        .expect("set override")
+        .set_override("zcash_backend", "librustzcash")
+        .expect("set override")
+        .set_override("zcash_wallet_dir", "")
+        .expect("set override")
+        .build()
+        .expect("build config");
+    let config = AppConfig::from_config(missing_wallet_dir).expect("deserialize config");
+    assert!(config.validate().is_err());
 }
 
 #[test]

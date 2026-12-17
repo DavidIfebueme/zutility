@@ -148,9 +148,11 @@ The backend reads its configuration from the environment. `zutility-be/.env.exam
 | --- | --- |
 | `DATABASE_URL` | Postgres connection string |
 | `JWT_SECRET`, `ORDER_TOKEN_HMAC_SECRET`, `IP_HASH_SECRET` | session signing, order tokens, and IP hashing |
-| `ZCASH_BACKEND` | `zingolib`, `rpc`, or `mock` |
+| `ZCASH_BACKEND` | `librustzcash`, `zingolib`, `rpc`, or `mock` |
 | `ZCASH_NETWORK` | `testnet` or `mainnet` |
-| `ZINGO_INDEXER_URI` | lightwalletd gRPC endpoint |
+| `ZCASH_INDEXER_URI`, `ZCASH_WALLET_DIR`, `ZCASH_SEED_FILE` | librustzcash lightwalletd endpoint, wallet database directory, and existing seed file |
+| `ZCASH_WALLET_BIRTHDAY`, `ZCASH_INIT_TIMEOUT_SECONDS`, `ZCASH_SYNC_*` | librustzcash scan start, startup timeout, and retry settings |
+| `ZINGO_INDEXER_URI`, `ZINGO_WALLET_DIR` | legacy zingolib lightwalletd endpoint and wallet directory |
 | `REQUIRED_CONFS_SHIELDED`, `REQUIRED_CONFS_TRANSPARENT` | confirmation thresholds |
 | `INLOMAX_*`, `VTPASS_*`, `REMITA_COLLECTIONS_*`, `DTONE_*` | provider credentials |
 | `DISPATCH_SOCKET` | Unix socket the API and gateway share |

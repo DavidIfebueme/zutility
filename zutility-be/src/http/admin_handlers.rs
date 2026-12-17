@@ -31,16 +31,10 @@ pub async fn wallet_balance(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("blockchain info failed: {e}")))?;
 
-    let balance_info = {
-        let zingo = client
-            .as_any()
-            .downcast_ref::<crate::integrations::zcash::ZingoClient>()
-            .ok_or_else(|| (StatusCode::INTERNAL_SERVER_ERROR, "not a zingo client".into()))?;
-
-        zingo.get_wallet_balance()
-            .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("balance query failed: {e}")))?
-    };
+    let balance_info = client
+        .get_wallet_balance()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("balance query failed: {e}")))?;
 
     let network = state.zcash_network.as_str();
     let shielded_unused = sqlx::query_scalar::<_, i64>(

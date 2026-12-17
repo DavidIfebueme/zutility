@@ -48,6 +48,7 @@ impl ZcashNetwork {
 pub enum ZcashBackend {
     Rpc,
     Zingolib,
+    Librustzcash,
     Mock,
 }
 
@@ -61,6 +62,18 @@ fn default_mock_zcash_auto_confirm() -> bool {
 
 fn default_zingo_init_timeout_seconds() -> u64 {
     90
+}
+
+fn default_librustzcash_init_timeout_seconds() -> u64 {
+    90
+}
+
+fn default_librustzcash_sync_retries() -> u8 {
+    3
+}
+
+fn default_librustzcash_sync_retry_delay_ms() -> u64 {
+    2000
 }
 
 fn default_catalogue_max_age_minutes() -> u32 {
@@ -167,6 +180,20 @@ pub struct AppConfig {
     pub zingo_init_timeout_seconds: u64,
     pub zingo_sync_retries: u8,
     pub zingo_sync_retry_delay_ms: u64,
+    #[serde(default)]
+    pub zcash_indexer_uri: String,
+    #[serde(default)]
+    pub zcash_wallet_dir: String,
+    #[serde(default)]
+    pub zcash_seed_file: String,
+    #[serde(default)]
+    pub zcash_wallet_birthday: u32,
+    #[serde(default = "default_librustzcash_init_timeout_seconds")]
+    pub zcash_init_timeout_seconds: u64,
+    #[serde(default = "default_librustzcash_sync_retries")]
+    pub zcash_sync_retries: u8,
+    #[serde(default = "default_librustzcash_sync_retry_delay_ms")]
+    pub zcash_sync_retry_delay_ms: u64,
     pub required_confs_transparent: u16,
     pub required_confs_shielded: u16,
     pub order_expiry_minutes: u16,
@@ -406,6 +433,18 @@ impl AppConfig {
             ensure_non_empty("ZINGO_WALLET_DIR", &self.zingo_wallet_dir)?;
         }
 
+        if matches!(self.zcash_backend, ZcashBackend::Librustzcash) {
+            ensure_non_empty("ZCASH_INDEXER_URI", &self.zcash_indexer_uri)?;
+            ensure_non_empty("ZCASH_WALLET_DIR", &self.zcash_wallet_dir)?;
+            ensure_non_empty("ZCASH_SEED_FILE", &self.zcash_seed_file)?;
+            if self.zcash_wallet_birthday == 0 {
+                anyhow::bail!("ZCASH_WALLET_BIRTHDAY must be greater than 0 for librustzcash");
+            }
+            if self.zcash_init_timeout_seconds == 0 {
+                anyhow::bail!("ZCASH_INIT_TIMEOUT_SECONDS must be greater than 0");
+            }
+        }
+
         ensure_non_empty("SIGNING_SERVICE_URL", &self.signing_service_url)?;
         ensure_non_empty_secret(
             "SIGNING_SERVICE_HMAC_SECRET",
@@ -487,6 +526,16 @@ impl AppConfig {
     pub fn zingo_indexer_uri(&self) -> String {
         if !self.zingo_indexer_uri.trim().is_empty() {
             return self.zingo_indexer_uri.clone();
+        }
+        match self.zcash_network {
+            ZcashNetwork::Mainnet => String::from("https://zec.rocks"),
+            ZcashNetwork::Testnet => String::from("https://testnet.zec.rocks"),
+        }
+    }
+
+    pub fn zcash_indexer_uri(&self) -> String {
+        if !self.zcash_indexer_uri.trim().is_empty() {
+            return self.zcash_indexer_uri.clone();
         }
         match self.zcash_network {
             ZcashNetwork::Mainnet => String::from("https://zec.rocks"),

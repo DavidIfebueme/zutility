@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use rust_decimal::Decimal;
 use tokio::sync::Mutex;
 
-use super::{BlockchainInfo, ReceivedNote, ZcashClient};
+use super::{BlockchainInfo, ReceivedNote, WalletBalanceInfo, ZcashClient};
 
 #[derive(Debug, Clone)]
 pub struct MockZcashClient {
@@ -126,8 +126,12 @@ impl ZcashClient for MockZcashClient {
             .collect())
     }
 
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
+    async fn get_wallet_balance(&self) -> Result<WalletBalanceInfo> {
+        Ok(WalletBalanceInfo {
+            transparent: String::from("0"),
+            shielded: String::from("0"),
+            total: String::from("0"),
+        })
     }
 
     async fn health_check(&self) -> Result<()> {

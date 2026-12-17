@@ -1,7 +1,7 @@
 use anyhow::Result;
 use async_trait::async_trait;
 
-use super::{BlockchainInfo, ReceivedNote};
+use super::{BlockchainInfo, ReceivedNote, WalletBalanceInfo};
 
 #[async_trait]
 pub trait ZcashClient: Send + Sync {
@@ -17,7 +17,7 @@ pub trait ZcashClient: Send + Sync {
 
     async fn scan_payments(&self, since_timestamp: u32) -> Result<Vec<ReceivedNote>>;
 
-    fn as_any(&self) -> &dyn std::any::Any;
+    async fn get_wallet_balance(&self) -> Result<WalletBalanceInfo>;
 
     async fn health_check(&self) -> Result<()> {
         Ok(())
