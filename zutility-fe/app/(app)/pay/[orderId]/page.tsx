@@ -14,6 +14,8 @@ import { ConfirmationProgress } from "@/components/ui/confirmation-progress"
 import { useOrderStore } from "@/store/order"
 import { useAuthStore } from "@/store/auth"
 import { useOrderStream } from "@/lib/hooks/useOrderStream"
+import { PaymentPausedNotice } from "@/components/payment-paused"
+import { PAYMENTS_PAUSED } from "@/lib/maintenance"
 import { apiGet, ApiRequestError } from "@/lib/api"
 import { cn, formatZEC } from "@/lib/utils"
 import { formatAmount, formatDisplay, isCurrencyCode } from "@/lib/currency"
@@ -409,6 +411,14 @@ function OrderPageContent() {
     if (shared) return
     await navigator.clipboard.writeText(url)
     toast.success("Gift link copied")
+  }
+
+  if (PAYMENTS_PAUSED && status === "awaiting_payment" && !expiryChecking) {
+    return (
+      <div className="mx-auto max-w-3xl">
+        <PaymentPausedNotice detail="This order is still awaiting payment. Please do not send ZEC to this order while payments are paused. We will reopen payments shortly." />
+      </div>
+    )
   }
 
   return (
