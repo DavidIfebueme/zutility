@@ -232,6 +232,9 @@ export type AmountKind = 'fixed' | 'ranged' | 'variation'
 export interface CatalogueRequiredFields {
   credit_party_identifier?: string[]
   beneficiary?: string[]
+  debit_party_identifier?: string[]
+  sender?: string[]
+  statement_identifier?: string[]
   additional_identifier?: string[]
 }
 
@@ -261,6 +264,7 @@ export interface CatalogueProduct {
   operator_name: string | null
   required_fields: CatalogueRequiredFields
   field_labels: Record<string, string>
+  requires_service_ref: boolean
   sealed_dispatch: boolean
   variations: CatalogueVariationItem[]
 }

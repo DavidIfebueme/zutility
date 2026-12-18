@@ -47,10 +47,18 @@ pub enum CurrencyCode {
     Kes,
     Ghs,
     Egp,
+    Cad,
+    Clp,
+    Eur,
+    Idr,
+    Inr,
+    Mxn,
+    Myr,
+    Php,
 }
 
 impl CurrencyCode {
-    pub const ALL: [CurrencyCode; 10] = [
+    pub const ALL: [CurrencyCode; 18] = [
         Self::Ngn,
         Self::Xof,
         Self::Gmd,
@@ -61,6 +69,14 @@ impl CurrencyCode {
         Self::Kes,
         Self::Ghs,
         Self::Egp,
+        Self::Cad,
+        Self::Clp,
+        Self::Eur,
+        Self::Idr,
+        Self::Inr,
+        Self::Mxn,
+        Self::Myr,
+        Self::Php,
     ];
 
     pub fn iso(self) -> &'static str {
@@ -75,12 +91,20 @@ impl CurrencyCode {
             Self::Kes => "KES",
             Self::Ghs => "GHS",
             Self::Egp => "EGP",
+            Self::Cad => "CAD",
+            Self::Clp => "CLP",
+            Self::Eur => "EUR",
+            Self::Idr => "IDR",
+            Self::Inr => "INR",
+            Self::Mxn => "MXN",
+            Self::Myr => "MYR",
+            Self::Php => "PHP",
         }
     }
 
     pub fn exponent(self) -> u32 {
         match self {
-            Self::Xof => 0,
+            Self::Xof | Self::Clp => 0,
             _ => 2,
         }
     }
@@ -97,6 +121,14 @@ impl CurrencyCode {
             "KES" => Some(Self::Kes),
             "GHS" => Some(Self::Ghs),
             "EGP" => Some(Self::Egp),
+            "CAD" => Some(Self::Cad),
+            "CLP" => Some(Self::Clp),
+            "EUR" => Some(Self::Eur),
+            "IDR" => Some(Self::Idr),
+            "INR" => Some(Self::Inr),
+            "MXN" => Some(Self::Mxn),
+            "MYR" => Some(Self::Myr),
+            "PHP" => Some(Self::Php),
             _ => None,
         }
     }

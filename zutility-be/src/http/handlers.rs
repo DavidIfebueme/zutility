@@ -279,14 +279,23 @@ pub async fn create_order(
     payload.utility_type = resolved.product.utility_type.clone();
     payload.utility_slug = resolved.product.slug.clone();
 
-    payload.service_ref = service_ref::normalize(
-        &resolved.product.country_iso2,
-        &resolved.product.utility_type,
-        &payload.service_ref,
-    )
-    .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    payload.service_ref =
+        if payload.service_ref.trim().is_empty() && !resolved.product.requires_service_ref {
+            String::new()
+        } else {
+            service_ref::normalize(
+                &resolved.product.country_iso2,
+                &resolved.product.utility_type,
+                &payload.service_ref,
+            )
+            .map_err(|error| ApiError::bad_request(error.to_string()))?
+        };
 
-    let velocity_at = enforce_service_ref_velocity(&state, &payload).await?;
+    let velocity_at = if payload.service_ref.is_empty() {
+        None
+    } else {
+        Some(enforce_service_ref_velocity(&state, &payload).await?)
+    };
 
     let order_id = Uuid::new_v4();
     let mut service_ref_secret: Option<Vec<u8>> = None;
@@ -301,24 +310,26 @@ pub async fn create_order(
 
     if let Some(secrets) = state.secrets.as_deref() {
         let trimmed = payload.service_ref.trim();
-        let hmac = secrets.blind_index(trimmed);
 
-        if payload.utility_type == "school_fees"
-            && db::active_school_fee_order_exists(&state.pool, &hmac, trimmed)
-                .await
-                .map_err(internal_err)?
-        {
-            return Err(ApiError::conflict(
-                "an open order already exists for this RRR",
-            ));
+        if !trimmed.is_empty() {
+            let hmac = secrets.blind_index(trimmed);
+            if payload.utility_type == "school_fees"
+                && db::active_school_fee_order_exists(&state.pool, &hmac, trimmed)
+                    .await
+                    .map_err(internal_err)?
+            {
+                return Err(ApiError::conflict(
+                    "an open order already exists for this RRR",
+                ));
+            }
+
+            service_ref_secret = Some(
+                secrets
+                    .seal(order_id, SecretField::ServiceRef, trimmed.as_bytes())
+                    .map_err(internal_err)?,
+            );
+            service_ref_hmac = Some(hmac.to_vec());
         }
-
-        service_ref_secret = Some(
-            secrets
-                .seal(order_id, SecretField::ServiceRef, trimmed.as_bytes())
-                .map_err(internal_err)?,
-        );
-        service_ref_hmac = Some(hmac.to_vec());
 
         if !payload.inputs.is_empty() {
             inputs_secret = Some(
@@ -333,7 +344,7 @@ pub async fn create_order(
         }
     }
 
-    let terms = resolved.product.terms();
+    let terms = resolved.product.terms_for(resolved.variation.as_ref());
     let settlement = if payload.utility_type == "school_fees" {
         resolve_school_fee_settlement(&state, &payload).await?
     } else {
@@ -438,7 +449,9 @@ pub async fn create_order(
         if let Err(error) = db::set_order_idempotency_key_tx(&mut tx, order_id, key, hash).await {
             if is_idempotency_conflict(&error) {
                 drop(tx);
-                release_service_ref_velocity(&state, &payload, velocity_at).await;
+                if let Some(velocity_at) = velocity_at {
+                    release_service_ref_velocity(&state, &payload, velocity_at).await;
+                }
                 if let Some(existing) =
                     db::find_order_by_idempotency_key(&state.pool, auth_user.user_id, key)
                         .await
@@ -576,7 +589,8 @@ pub async fn create_order_intent(
     };
 
     validate_settlement_for(&product, settlement, variation.as_ref())?;
-    let priced = pricing::price(&product.terms(), settlement).map_err(pricing_error)?;
+    let priced = pricing::price(&product.terms_for(variation.as_ref()), settlement)
+        .map_err(pricing_error)?;
 
     if state.dispatch_client.is_none() || !sealed_gateway_available(&state).await {
         return Err(ApiError::service_unavailable(
@@ -1043,7 +1057,7 @@ fn validate_settlement_for(
     variation: Option<&db::ProductVariationRow>,
 ) -> Result<(), ApiError> {
     pricing::validate_settlement(
-        &product.terms(),
+        &product.terms_for(variation),
         settlement,
         variation.map(|variation| variation.amount),
     )
@@ -1389,7 +1403,8 @@ pub async fn get_order(
     let status = order.status().map_err(internal_err)?;
     let secrets = state.secrets.as_deref();
 
-    let service_ref = open_or_none(order.id, "service_ref", order.open_service_ref(secrets));
+    let service_ref = open_or_none(order.id, "service_ref", order.open_service_ref(secrets))
+        .filter(|value| !value.is_empty());
     let delivery_token = open_or_none(
         order.id,
         "delivery_token",
@@ -1777,6 +1792,8 @@ fn validate_create_order_payload(payload: &CreateOrderRequest) -> Result<(), Api
             | "startimes"
             | "showmax"
             | "electricity"
+            | "water"
+            | "gas"
             | "school_fees"
             | "waec"
             | "jamb"
@@ -1789,9 +1806,6 @@ fn validate_create_order_payload(payload: &CreateOrderRequest) -> Result<(), Api
     }
     if payload.utility_slug.trim().is_empty() {
         return Err(ApiError::bad_request("utility_slug is required"));
-    }
-    if payload.service_ref.trim().is_empty() {
-        return Err(ApiError::bad_request("service_ref is required"));
     }
     if payload.amount_ngn.is_some() && payload.settlement.is_some() {
         return Err(ApiError::bad_request(

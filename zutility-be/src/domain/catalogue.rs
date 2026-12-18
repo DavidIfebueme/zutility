@@ -3,11 +3,16 @@ use serde_json::Value;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-pub const CATEGORY_ORDER: [&str; 6] = [
+pub const CATEGORY_ORDER: [&str; 11] = [
     "airtime",
     "data",
     "television",
     "electricity",
+    "water",
+    "gas",
+    "internet",
+    "landline",
+    "voip",
     "education",
     "school",
 ];
@@ -42,6 +47,7 @@ pub struct CatalogueProduct {
     pub operator_name: Option<String>,
     pub required_fields: Value,
     pub field_labels: Value,
+    pub requires_service_ref: bool,
     pub sealed_dispatch: bool,
     pub variations: Vec<CatalogueVariation>,
     #[serde(skip)]

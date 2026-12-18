@@ -9,6 +9,14 @@ export const CURRENCY_DISPLAY = {
   KES: { symbol: 'KSh', locale: 'en-KE', name: 'Kenyan shilling', country: 'Kenya' },
   GHS: { symbol: 'GH₵', locale: 'en-GH', name: 'Cedi', country: 'Ghana' },
   EGP: { symbol: 'E£', locale: 'ar-EG', name: 'Egyptian pound', country: 'Egypt' },
+  CAD: { symbol: '$', locale: 'en-CA', name: 'Canadian dollar', country: 'Canada' },
+  CLP: { symbol: '$', locale: 'es-CL', name: 'Chilean peso', country: 'Chile' },
+  EUR: { symbol: '€', locale: 'en-IE', name: 'Euro', country: 'Eurozone' },
+  IDR: { symbol: 'Rp', locale: 'id-ID', name: 'Indonesian rupiah', country: 'Indonesia' },
+  INR: { symbol: '₹', locale: 'en-IN', name: 'Indian rupee', country: 'India' },
+  MXN: { symbol: '$', locale: 'es-MX', name: 'Mexican peso', country: 'Mexico' },
+  MYR: { symbol: 'RM', locale: 'ms-MY', name: 'Malaysian ringgit', country: 'Malaysia' },
+  PHP: { symbol: '₱', locale: 'en-PH', name: 'Philippine peso', country: 'Philippines' },
 } as const
 
 export type CurrencyCode = keyof typeof CURRENCY_DISPLAY
@@ -49,7 +57,8 @@ export function formatDisplay(display: DisplayMoney, nairaAmount: number): Displ
 }
 
 export function amountToMinor(amount: string, currency: string): number {
-  const exponent = currency.toUpperCase() === 'XOF' ? 0 : 2
+  const zeroDecimal = currency.toUpperCase() === 'XOF' || currency.toUpperCase() === 'CLP'
+  const exponent = zeroDecimal ? 0 : 2
   const value = Number(amount)
   if (!Number.isFinite(value) || value <= 0) {
     throw new Error('Enter an amount')
