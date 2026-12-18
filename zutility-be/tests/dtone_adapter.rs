@@ -416,6 +416,17 @@ async fn balance_reads_the_funded_currency() {
     assert_eq!(balances[0].balance.available, Decimal::from(250_000));
 }
 
+#[tokio::test]
+async fn provider_balance_exposes_available_ngn() {
+    let (_server, base_url) = spawn_mock().await;
+    let client = client(&base_url);
+
+    let available = UtilityProvider::balance(&client)
+        .await
+        .expect("dtone provider balance");
+    assert_eq!(available, Some(Decimal::from(250_000)));
+}
+
 #[test]
 fn callback_basic_auth_accepts_only_the_configured_credentials() {
     let client = DtoneClient::new(

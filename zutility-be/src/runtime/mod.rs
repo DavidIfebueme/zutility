@@ -880,7 +880,9 @@ pub fn purchase_request_for(
         .or_else(|| product.map(|product| product.provider_product_id.clone()))
         .unwrap_or_default();
 
-    let service_ref = order.open_service_ref(secrets)?;
+    let service_ref = order
+        .open_service_ref(secrets)?
+        .filter(|value| !value.trim().is_empty());
     let inputs = order.open_inputs(secrets)?;
     let customer_name = order.open_customer_name(secrets)?;
 

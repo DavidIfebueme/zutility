@@ -4,10 +4,15 @@ import * as React from "react"
 import { useRouter } from "next/navigation"
 import {
   Check,
+  Droplets,
+  Flame,
   Gift,
+  Globe,
   GraduationCap,
   Info,
   Loader2,
+  Phone,
+  PhoneCall,
   Receipt,
   School,
   Search,
@@ -79,6 +84,11 @@ const CATEGORY_ICONS: Record<string, LucideIcon> = {
   data: Wifi,
   television: Tv,
   electricity: Zap,
+  water: Droplets,
+  gas: Flame,
+  internet: Globe,
+  landline: Phone,
+  voip: PhoneCall,
   education: GraduationCap,
   school: School,
 }
@@ -469,10 +479,17 @@ function PayPageForm() {
   }
 
   const handleValidate = async (quiet = false) => {
-    if (!product || !primaryReference.trim()) return
-    const reference = isPhoneField(product) ? normalizePhone(primaryReference) : primaryReference.trim()
+    if (!product || !country || !primaryReference.trim()) return
+    const reference =
+      country.iso2 === "NG" && isPhoneField(product)
+        ? normalizePhone(primaryReference)
+        : primaryReference.trim()
     if (!reference) {
-      toast.error(INVALID_PHONE_MESSAGE)
+      toast.error(
+        country.iso2 === "NG" && isPhoneField(product)
+          ? INVALID_PHONE_MESSAGE
+          : "Enter the account number"
+      )
       return
     }
     if (validatingRef.current) return
@@ -576,10 +593,17 @@ function PayPageForm() {
     }
 
     const rawReference = primaryReference.trim()
-    const reference =
-      !usesRequiredFields && isPhoneField(product) ? normalizePhone(rawReference) : rawReference
-    if (!reference) {
-      toast.error(isPhoneField(product) ? INVALID_PHONE_MESSAGE : "Enter the account number")
+    const normalizedPhone =
+      !usesRequiredFields && country.iso2 === "NG" && isPhoneField(product)
+        ? normalizePhone(rawReference)
+        : rawReference
+    const reference = normalizedPhone ?? ""
+    if ((usesRequiredFields || product.requires_service_ref) && !reference) {
+      toast.error(
+        country.iso2 === "NG" && isPhoneField(product)
+          ? INVALID_PHONE_MESSAGE
+          : "Enter the account number"
+      )
       return
     }
 
@@ -935,7 +959,15 @@ function PayPageForm() {
                 </p>
               )}
 
-              {product && !isGift && (
+              {product && !isGift && requiredNames.length === 0 && !product.requires_service_ref && (
+                <p className="rounded-md border border-dashed border-line-strong px-3 py-2.5 text-[12px] leading-relaxed text-muted">
+                  This service does not need an account number. Choose an option and continue.
+                </p>
+              )}
+
+              {product &&
+                !isGift &&
+                (requiredNames.length > 0 || product.requires_service_ref) && (
                 <div className="space-y-2">
                   <div className="flex items-baseline justify-between">
                     <span className="text-[13px] font-medium text-ink">Check the account</span>

@@ -80,7 +80,7 @@ fn overflow_is_rejected() {
 fn unknown_iso_codes_are_rejected() {
     assert_eq!(CurrencyCode::from_iso("XXX"), None);
     assert_eq!(CurrencyCode::from_iso("xof"), Some(CurrencyCode::Xof));
-    assert_eq!(CurrencyCode::ALL.len(), 10);
+    assert_eq!(CurrencyCode::ALL.len(), 18);
 }
 
 #[test]

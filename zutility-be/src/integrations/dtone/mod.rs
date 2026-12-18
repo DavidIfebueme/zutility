@@ -1,3 +1,4 @@
+pub mod catalogue;
 use std::{collections::BTreeMap, net::IpAddr, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
@@ -445,6 +446,10 @@ impl DtoneClient {
     }
 
     pub async fn balance(&self) -> Result<Vec<DtoneBalanceRow>, ProviderError> {
+        self.balances().await
+    }
+
+    async fn balances(&self) -> Result<Vec<DtoneBalanceRow>, ProviderError> {
         let payload = self
             .send(Method::GET, "/balances", &[], None)
             .await
@@ -661,6 +666,14 @@ impl UtilityProvider for DtoneClient {
             token: transaction.token,
             raw: transaction.raw,
         })
+    }
+
+    async fn balance(&self) -> Result<Option<Decimal>, ProviderError> {
+        let rows = DtoneClient::balances(self).await?;
+        Ok(rows
+            .into_iter()
+            .find(|row| row.unit.eq_ignore_ascii_case("NGN"))
+            .map(|row| row.balance.available))
     }
 
     fn verify_webhook(&self, headers: &HeaderMap, _body: &[u8]) -> bool {

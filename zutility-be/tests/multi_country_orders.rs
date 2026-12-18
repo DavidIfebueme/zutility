@@ -672,6 +672,44 @@ async fn a_variation_gift_must_match_its_tier() {
 }
 
 #[tokio::test]
+async fn a_zero_identifier_dtone_product_accepts_an_empty_service_ref() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    clear_test_catalogue(&pool).await;
+    enable_country(&pool, "SN", true).await;
+
+    let product = NewProduct::ranged(
+        Uuid::from_u128(0x4d430000000000000000000000000013),
+        "SN",
+        "XOF",
+        "mc-sn-zero",
+    );
+    insert_product(&pool, &product).await;
+    sqlx::query("UPDATE provider_products SET requires_service_ref = false WHERE id = $1")
+        .bind(product.id)
+        .execute(&pool)
+        .await
+        .expect("mark product as identifier-free");
+
+    let session = create_session(&pool).await;
+    let app = support::authed_app(pool.clone(), &session);
+    let payload = json!({
+        "utility_type": "electricity",
+        "utility_slug": "mc-sn-zero",
+        "service_ref": "",
+        "zec_address_type": "shielded",
+        "country_iso2": "SN",
+        "settlement": {"currency": "XOF", "amount": "1000"}
+    });
+
+    let (status, body) = post_json(&app, "/api/v1/orders/create", payload).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    clear_test_catalogue(&pool).await;
+}
+
+#[tokio::test]
 async fn a_school_fee_order_ignores_the_client_amount() {
     let Some(pool) = pool().await else {
         return;

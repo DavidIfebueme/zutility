@@ -25,6 +25,10 @@ export function ProductFields({
 }: ProductFieldsProps) {
   const fields = requiredFieldNames(product)
 
+  if (fields.length === 0 && !product.requires_service_ref) {
+    return null
+  }
+
   if (fields.length > 0) {
     return (
       <div className="space-y-3">

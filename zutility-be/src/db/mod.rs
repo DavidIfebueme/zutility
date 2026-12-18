@@ -3847,7 +3847,7 @@ pub async fn list_catalogue(
                 p.service_ref_pattern, p.quick_amounts, p.amount_kind, p.amount_min,
                 p.amount_max, p.amount_increment, p.destination_currency,
                 p.fulfilment_kind, p.operator_id, p.operator_name, p.required_fields,
-                p.field_labels, p.sealed_dispatch
+                p.field_labels, p.requires_service_ref, p.sealed_dispatch
          FROM countries c
          JOIN provider_products p ON p.country_iso2 = c.iso2 AND p.enabled
          WHERE c.enabled AND ($1::text IS NULL OR c.iso2::text = $1)
@@ -3933,6 +3933,7 @@ pub async fn list_catalogue(
             operator_name: row.try_get("operator_name")?,
             required_fields: row.try_get("required_fields")?,
             field_labels: row.try_get("field_labels")?,
+            requires_service_ref: row.try_get("requires_service_ref")?,
             sealed_dispatch: row.try_get("sealed_dispatch")?,
             variations: variations.remove(&product_id).unwrap_or_default(),
         };
@@ -3963,7 +3964,7 @@ const PRODUCT_COLUMNS: &str = "p.id, p.provider, p.failover_provider, p.provider
             p.amount_min, p.amount_max, p.amount_increment, p.destination_currency,
             p.fulfilment_kind, p.wholesale_rate, p.wholesale_fee, p.retail_rate, p.retail_fee,
             p.required_fields, p.enabled, p.synced_at, p.operator_id,
-            p.sealed_dispatch,
+            p.requires_service_ref, p.sealed_dispatch,
             c.enabled AS country_enabled, c.iso3 AS country_iso3";
 
 #[derive(Debug, Clone)]
@@ -3993,6 +3994,7 @@ pub struct ProductRow {
     pub enabled: bool,
     pub synced_at: DateTime<Utc>,
     pub operator_id: Option<String>,
+    pub requires_service_ref: bool,
     pub sealed_dispatch: bool,
 }
 
@@ -4119,6 +4121,133 @@ pub async fn list_configured_product_providers(
         .collect()
 }
 
+pub async fn list_dtone_sync_countries(pool: &PgPool) -> Result<Vec<(String, String)>> {
+    let rows = sqlx::query("SELECT iso2, iso3 FROM countries WHERE iso2 <> 'NG' ORDER BY iso2")
+        .fetch_all(pool)
+        .await?;
+    rows.into_iter()
+        .map(|row| Ok((row.try_get("iso2")?, row.try_get("iso3")?)))
+        .collect()
+}
+
+pub async fn upsert_dtone_catalogue_country(
+    pool: &PgPool,
+    country_iso2: &str,
+    products: &[crate::integrations::dtone::catalogue::SyncedProduct],
+) -> Result<usize> {
+    let synced_at = Utc::now();
+    let mut tx = pool.begin().await?;
+
+    for product in products {
+        if product.country_iso2 != country_iso2 {
+            anyhow::bail!(
+                "dtone catalogue product {} has country {} while syncing {}",
+                product.id,
+                product.country_iso2,
+                country_iso2
+            );
+        }
+
+        sqlx::query(
+            "INSERT INTO provider_products (
+                id, provider, failover_provider, provider_product_id, country_iso2,
+                utility_type, utility_category, slug, name, descriptor, icon_key,
+                service_ref_label, service_ref_placeholder, service_ref_pattern,
+                quick_amounts, amount_kind, amount_min, amount_max, amount_increment,
+                destination_currency, fulfilment_kind, wholesale_rate, wholesale_fee,
+                retail_rate, retail_fee, required_fields, field_labels, operator_id,
+                operator_name, requires_service_ref, enabled, synced_at
+             ) VALUES (
+                $1, 'dtone', NULL, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+                $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, true, $29
+             )
+             ON CONFLICT (id) DO UPDATE SET
+                provider_product_id = EXCLUDED.provider_product_id,
+                country_iso2 = EXCLUDED.country_iso2,
+                utility_type = EXCLUDED.utility_type,
+                utility_category = EXCLUDED.utility_category,
+                slug = EXCLUDED.slug,
+                name = EXCLUDED.name,
+                descriptor = EXCLUDED.descriptor,
+                icon_key = EXCLUDED.icon_key,
+                service_ref_label = EXCLUDED.service_ref_label,
+                service_ref_placeholder = EXCLUDED.service_ref_placeholder,
+                service_ref_pattern = EXCLUDED.service_ref_pattern,
+                quick_amounts = EXCLUDED.quick_amounts,
+                amount_kind = EXCLUDED.amount_kind,
+                amount_min = EXCLUDED.amount_min,
+                amount_max = EXCLUDED.amount_max,
+                amount_increment = EXCLUDED.amount_increment,
+                destination_currency = EXCLUDED.destination_currency,
+                fulfilment_kind = EXCLUDED.fulfilment_kind,
+                wholesale_rate = EXCLUDED.wholesale_rate,
+                wholesale_fee = EXCLUDED.wholesale_fee,
+                retail_rate = EXCLUDED.retail_rate,
+                retail_fee = EXCLUDED.retail_fee,
+                required_fields = EXCLUDED.required_fields,
+                field_labels = EXCLUDED.field_labels,
+                operator_id = EXCLUDED.operator_id,
+                operator_name = EXCLUDED.operator_name,
+                requires_service_ref = EXCLUDED.requires_service_ref,
+                synced_at = EXCLUDED.synced_at",
+        )
+        .bind(product.id)
+        .bind(&product.provider_product_id)
+        .bind(&product.country_iso2)
+        .bind(&product.utility_type)
+        .bind(&product.utility_category)
+        .bind(&product.slug)
+        .bind(&product.name)
+        .bind(&product.descriptor)
+        .bind(&product.icon_key)
+        .bind(&product.service_ref_label)
+        .bind(&product.service_ref_placeholder)
+        .bind(&product.service_ref_pattern)
+        .bind(&product.quick_amounts)
+        .bind(&product.amount_kind)
+        .bind(product.amount_min)
+        .bind(product.amount_max)
+        .bind(product.amount_increment)
+        .bind(&product.destination_currency)
+        .bind(&product.fulfilment_kind)
+        .bind(product.wholesale_rate)
+        .bind(product.wholesale_fee)
+        .bind(product.retail_rate)
+        .bind(product.retail_fee)
+        .bind(&product.required_fields)
+        .bind(&product.field_labels)
+        .bind(&product.operator_id)
+        .bind(&product.operator_name)
+        .bind(product.requires_service_ref)
+        .bind(synced_at)
+        .execute(tx.as_mut())
+        .await?;
+
+        for variation in &product.variations {
+            sqlx::query(
+                "INSERT INTO provider_product_variations (
+                    id, product_id, provider_product_id, variation_code, name, amount, enabled
+                 ) VALUES ($1, $2, $3, $4, $5, $6, true)
+                 ON CONFLICT (product_id, variation_code) DO UPDATE SET
+                    provider_product_id = EXCLUDED.provider_product_id,
+                    name = EXCLUDED.name,
+                    amount = EXCLUDED.amount",
+            )
+            .bind(variation.id)
+            .bind(product.id)
+            .bind(&variation.provider_product_id)
+            .bind(&variation.variation_code)
+            .bind(&variation.name)
+            .bind(variation.amount)
+            .execute(tx.as_mut())
+            .await?;
+        }
+    }
+
+    tx.commit().await?;
+    Ok(products.len())
+}
+
 pub async fn update_product_rates(
     pool: &PgPool,
     product_id: Uuid,
@@ -4184,6 +4313,7 @@ fn map_product_row(row: sqlx::postgres::PgRow) -> Result<ProductRow> {
         enabled: row.try_get("enabled")?,
         synced_at: row.try_get("synced_at")?,
         operator_id: row.try_get("operator_id")?,
+        requires_service_ref: row.try_get("requires_service_ref")?,
         sealed_dispatch: row.try_get("sealed_dispatch")?,
     })
 }

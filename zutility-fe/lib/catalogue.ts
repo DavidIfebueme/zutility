@@ -11,6 +11,11 @@ export const CATEGORY_ORDER = [
   'data',
   'television',
   'electricity',
+  'water',
+  'gas',
+  'internet',
+  'landline',
+  'voip',
   'education',
   'school',
 ] as const
@@ -20,6 +25,8 @@ export const CATEGORY_LABELS: Record<string, string> = {
   data: 'Data',
   television: 'TV',
   electricity: 'Electricity',
+  water: 'Water',
+  gas: 'Gas',
   education: 'Education',
   school: 'School fees',
   internet: 'Internet',
@@ -32,6 +39,8 @@ const CATEGORY_UTILITY_TYPE: Record<string, string> = {
   data: 'data',
   television: 'television',
   electricity: 'electricity',
+  water: 'water',
+  gas: 'gas',
   education: 'waec',
   school: 'school_fees',
   internet: 'internet',
@@ -101,6 +110,9 @@ export function requiredFieldNames(product: CatalogueProduct): string[] {
   const names = [
     ...(fields.credit_party_identifier ?? []),
     ...(fields.beneficiary ?? []),
+    ...(fields.debit_party_identifier ?? []),
+    ...(fields.sender ?? []),
+    ...(fields.statement_identifier ?? []),
     ...(fields.additional_identifier ?? []),
   ]
   return [...new Set(names)]

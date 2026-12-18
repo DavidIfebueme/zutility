@@ -9,7 +9,7 @@ use tokio::sync::RwLock;
 
 use crate::domain::money::CurrencyCode;
 
-pub const FX_QUOTES: [CurrencyCode; 8] = [
+pub const FX_QUOTES: [CurrencyCode; 16] = [
     CurrencyCode::Xof,
     CurrencyCode::Gmd,
     CurrencyCode::Mwk,
@@ -18,6 +18,14 @@ pub const FX_QUOTES: [CurrencyCode; 8] = [
     CurrencyCode::Kes,
     CurrencyCode::Ghs,
     CurrencyCode::Egp,
+    CurrencyCode::Cad,
+    CurrencyCode::Clp,
+    CurrencyCode::Eur,
+    CurrencyCode::Idr,
+    CurrencyCode::Inr,
+    CurrencyCode::Mxn,
+    CurrencyCode::Myr,
+    CurrencyCode::Php,
 ];
 
 pub const FX_SOURCE: &str = "open.er-api.com";
