@@ -859,6 +859,59 @@ async fn a_senegal_order_persists_the_xof_settlement() {
 }
 
 #[tokio::test]
+async fn a_variation_prices_with_its_own_rate_and_fee() {
+    let Some(pool) = pool().await else {
+        return;
+    };
+    clear_test_catalogue(&pool).await;
+    enable_country(&pool, "SN", true).await;
+
+    let mut product = NewProduct::ranged(
+        Uuid::from_u128(0x4d430000000000000000000000000014),
+        "SN",
+        "XOF",
+        "mc-sn-tier-rates",
+    );
+    product.amount_kind = "variation";
+    product.amount_min = None;
+    product.amount_max = None;
+    product.amount_increment = None;
+    product.provider_product_id = "9101";
+    insert_product(&pool, &product).await;
+    insert_variation(&pool, product.id, "tier-1", "9102", 1000).await;
+    sqlx::query(
+        "UPDATE provider_product_variations
+         SET wholesale_rate = $2, wholesale_fee = $3, retail_rate = $4, retail_fee = $5
+         WHERE product_id = $1 AND variation_code = 'tier-1'",
+    )
+    .bind(product.id)
+    .bind(Decimal::new(200, 2))
+    .bind(Decimal::from(10))
+    .bind(Decimal::new(250, 2))
+    .bind(Decimal::from(20))
+    .execute(&pool)
+    .await
+    .expect("set variation rates");
+
+    let session = create_session(&pool).await;
+    let app = support::authed_app(pool.clone(), &session);
+    let mut payload = create_payload("mc-sn-tier-rates", "electricity", "12345678");
+    payload["product_id"] = json!(product.id);
+    payload["variation_code"] = json!("tier-1");
+    payload["country_iso2"] = json!("SN");
+    payload["settlement"] = json!({"currency": "XOF", "amount": "1000"});
+
+    let (status, body) = post_json(&app, "/api/v1/orders/create", payload).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let order = load_order(&pool, order_id_from(&body).await).await;
+    assert_eq!(order.amount_ngn, 2520);
+    assert_eq!(order.cost.expect("cost").amount(), Decimal::from(2010));
+
+    clear_test_catalogue(&pool).await;
+}
+
+#[tokio::test]
 async fn a_legacy_request_without_a_country_or_product_id_still_orders() {
     let Some(pool) = pool().await else {
         return;

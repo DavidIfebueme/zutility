@@ -45,11 +45,17 @@ fn product(id: Uuid, variation: Option<SyncedVariation>) -> SyncedProduct {
 }
 
 async fn cleanup(pool: &sqlx::PgPool, id: Uuid) {
-    sqlx::query("DELETE FROM provider_product_variations WHERE product_id = $1")
-        .bind(id)
-        .execute(pool)
-        .await
-        .expect("delete variations");
+    sqlx::query(
+        "DELETE FROM provider_product_variations
+         WHERE product_id IN (
+             SELECT id FROM provider_products WHERE id = $1 OR slug = $2
+         )",
+    )
+    .bind(id)
+    .bind("dtone-test-woyofal")
+    .execute(pool)
+    .await
+    .expect("delete variations");
     sqlx::query("DELETE FROM provider_products WHERE id = $1 OR slug = $2")
         .bind(id)
         .bind("dtone-test-woyofal")
@@ -73,6 +79,10 @@ async fn upsert_is_idempotent_and_preserves_enabled() {
         variation_code: String::from("45082"),
         name: String::from("Woyofal 1000 XOF"),
         amount: Decimal::from(1000),
+        wholesale_rate: Decimal::new(2474563939, 9),
+        wholesale_fee: Decimal::from(5),
+        retail_rate: Some(Decimal::new(2749515488, 9)),
+        retail_fee: Some(Decimal::from(7)),
     };
     let mut item = product(id, Some(variation));
     let count = db::upsert_dtone_catalogue_country(&pool, "SN", &[item.clone()])
@@ -120,5 +130,83 @@ async fn upsert_is_idempotent_and_preserves_enabled() {
     .expect("count variations");
     assert_eq!(variation_count, 1);
 
+    let stored_variation = db::find_product_variation(&pool, id, "45082")
+        .await
+        .expect("read variation")
+        .expect("variation exists");
+    assert_eq!(
+        stored_variation.wholesale_rate,
+        Some(Decimal::new(2474563939, 9))
+    );
+    assert_eq!(stored_variation.wholesale_fee, Some(Decimal::from(5)));
+    assert_eq!(
+        stored_variation.retail_rate,
+        Some(Decimal::new(2749515488, 9))
+    );
+    assert_eq!(stored_variation.retail_fee, Some(Decimal::from(7)));
+
     cleanup(&pool, id).await;
+}
+
+#[tokio::test]
+async fn disables_removed_products_and_tiers_and_handles_slug_reuse() {
+    let Some(pool) = support::pool().await else {
+        return;
+    };
+    let first_id = Uuid::from_u128(0x44_544f_4e45_0000_0000_0000_0000_0011);
+    let second_id = Uuid::from_u128(0x44_544f_4e45_0000_0000_0000_0000_0012);
+    let variation_id = Uuid::from_u128(0x44_544f_4e45_0000_0000_0000_0000_0013);
+    cleanup(&pool, first_id).await;
+    cleanup(&pool, second_id).await;
+
+    let variation = SyncedVariation {
+        id: variation_id,
+        provider_product_id: String::from("45082"),
+        variation_code: String::from("45082"),
+        name: String::from("Woyofal 1000 XOF"),
+        amount: Decimal::from(1000),
+        wholesale_rate: Decimal::new(2474563939, 9),
+        wholesale_fee: Decimal::ZERO,
+        retail_rate: Some(Decimal::new(2749515488, 9)),
+        retail_fee: Some(Decimal::ZERO),
+    };
+    let first = product(first_id, Some(variation));
+    db::upsert_dtone_catalogue_country(&pool, "SN", &[first])
+        .await
+        .expect("first sync");
+
+    let without_tiers = product(first_id, None);
+    db::upsert_dtone_catalogue_country(&pool, "SN", &[without_tiers])
+        .await
+        .expect("sync without tiers");
+    let stored_variation = db::find_product_variation(&pool, first_id, "45082")
+        .await
+        .expect("read variation")
+        .expect("variation row kept");
+    assert!(!stored_variation.enabled);
+
+    let mut replacement = product(second_id, None);
+    replacement.provider_product_id = String::from("55082");
+    replacement.amount_kind = String::from("ranged");
+    replacement.amount_min = Some(Decimal::from(1000));
+    replacement.amount_max = Some(Decimal::from(2000));
+    db::upsert_dtone_catalogue_country(&pool, "SN", &[replacement])
+        .await
+        .expect("sync replacement with same slug");
+
+    let first = db::find_product_by_id(&pool, first_id)
+        .await
+        .expect("read first product")
+        .expect("first product exists");
+    assert!(!first.enabled);
+    assert_eq!(first.slug, format!("stale-{first_id}"));
+    let second = db::find_product_by_id(&pool, second_id)
+        .await
+        .expect("read second product")
+        .expect("second product exists");
+    assert!(second.enabled);
+    assert_eq!(second.slug, "dtone-test-woyofal");
+
+    cleanup(&pool, first_id).await;
+    cleanup(&pool, second_id).await;
 }

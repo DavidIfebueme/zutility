@@ -344,7 +344,7 @@ pub async fn create_order(
         }
     }
 
-    let terms = resolved.product.terms();
+    let terms = resolved.product.terms_for(resolved.variation.as_ref());
     let settlement = if payload.utility_type == "school_fees" {
         resolve_school_fee_settlement(&state, &payload).await?
     } else {
@@ -589,7 +589,8 @@ pub async fn create_order_intent(
     };
 
     validate_settlement_for(&product, settlement, variation.as_ref())?;
-    let priced = pricing::price(&product.terms(), settlement).map_err(pricing_error)?;
+    let priced = pricing::price(&product.terms_for(variation.as_ref()), settlement)
+        .map_err(pricing_error)?;
 
     if state.dispatch_client.is_none() || !sealed_gateway_available(&state).await {
         return Err(ApiError::service_unavailable(
@@ -1056,7 +1057,7 @@ fn validate_settlement_for(
     variation: Option<&db::ProductVariationRow>,
 ) -> Result<(), ApiError> {
     pricing::validate_settlement(
-        &product.terms(),
+        &product.terms_for(variation),
         settlement,
         variation.map(|variation| variation.amount),
     )

@@ -5,7 +5,10 @@ use rust_decimal::Decimal;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::{domain::catalogue::CATALOGUE_NAMESPACE, integrations::dtone::DtoneProduct};
+use crate::{
+    domain::{catalogue::CATALOGUE_NAMESPACE, money::CurrencyCode},
+    integrations::dtone::DtoneProduct,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncedVariation {
@@ -14,6 +17,10 @@ pub struct SyncedVariation {
     pub variation_code: String,
     pub name: String,
     pub amount: Decimal,
+    pub wholesale_rate: Decimal,
+    pub wholesale_fee: Decimal,
+    pub retail_rate: Option<Decimal>,
+    pub retail_fee: Option<Decimal>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -128,7 +135,18 @@ pub fn build_products(
 ) -> Result<Vec<SyncedProduct>> {
     let mut parsed = Vec::new();
     for product in products {
-        parsed.push(parse_product(country_iso2, &product.raw)?);
+        match parse_product(country_iso2, &product.raw) {
+            Ok(item) => parsed.push(item),
+            Err(error) => {
+                tracing::warn!(
+                    provider = "dtone",
+                    country_iso2,
+                    product_id = %product.id,
+                    error = %error,
+                    "skipping dtone catalogue product"
+                );
+            }
+        }
     }
 
     let mut fixed_groups: BTreeMap<FixedGroupKey, Vec<ParsedProduct>> = BTreeMap::new();
@@ -222,6 +240,10 @@ pub fn build_products(
                     variation_code: item.id.clone(),
                     name: item.name.clone(),
                     amount,
+                    wholesale_rate: item.wholesale_rate,
+                    wholesale_fee: item.wholesale_fee,
+                    retail_rate: item.retail_rate,
+                    retail_fee: Some(item.retail_fee),
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -248,9 +270,7 @@ pub fn build_products(
             fulfilment_kind: key.fulfilment_kind.clone(),
             wholesale_rate: first.wholesale_rate,
             wholesale_fee: first.wholesale_fee,
-            retail_rate: first
-                .retail_rate
-                .or_else(|| group.iter().find_map(|item| item.retail_rate)),
+            retail_rate: first.retail_rate,
             retail_fee: Some(first.retail_fee),
             required_fields: first.required_fields.clone(),
             field_labels: first.field_labels.clone(),
@@ -379,6 +399,9 @@ fn parse_product(country_iso2: &str, raw: &Value) -> Result<ParsedProduct> {
         .and_then(Value::as_str)
         .context("dtone destination currency missing")?
         .to_ascii_uppercase();
+    if CurrencyCode::from_iso(&currency).is_none() {
+        anyhow::bail!("unsupported dtone destination currency {currency}");
+    }
     let destination_amount = parse_amount(destination.get("amount"))
         .context("dtone destination amount missing or malformed")?;
     let prices = raw.get("prices").context("dtone prices missing")?;
@@ -440,10 +463,7 @@ fn parse_product(country_iso2: &str, raw: &Value) -> Result<ParsedProduct> {
     } else {
         String::from("payment")
     };
-    let is_ranged = matches!(
-        product_type,
-        "RANGED_VALUE_PAYMENT" | "RANGED_VALUE_PIN_PURCHASE"
-    );
+    let is_ranged = matches!(destination_amount, AmountSpec::Range { .. });
 
     Ok(ParsedProduct {
         id,
@@ -817,8 +837,102 @@ mod tests {
         assert_eq!(item.variations.len(), 2);
         assert_eq!(item.variations[0].variation_code, "67292");
         assert_eq!(item.variations[0].amount, Decimal::from(100));
+        assert_eq!(
+            item.variations[0].wholesale_rate,
+            invert_rate(Decimal::new(847, 4))
+        );
+        assert_eq!(
+            item.variations[0].retail_rate,
+            Some(invert_rate(Decimal::new(762, 4)))
+        );
         assert_eq!(item.variations[1].variation_code, "67293");
         assert_eq!(item.variations[1].amount, Decimal::from(200));
+    }
+
+    #[test]
+    fn fixed_tiers_keep_their_own_rates_and_fees() {
+        let mut first = fixed_product(67292, "Meralco KLoad 100 PHP", 100);
+        let mut second = fixed_product(67293, "Meralco KLoad 200 PHP", 200);
+        second.as_object_mut().expect("object").insert(
+            String::from("rates"),
+            json!({"wholesale": 0.05, "retail": 0.04}),
+        );
+        second
+            .as_object_mut()
+            .expect("object")
+            .get_mut("prices")
+            .and_then(Value::as_object_mut)
+            .and_then(|prices| prices.get_mut("retail"))
+            .and_then(Value::as_object_mut)
+            .expect("retail price")
+            .insert(String::from("fee"), json!(12));
+        first
+            .as_object_mut()
+            .expect("object")
+            .get_mut("prices")
+            .and_then(Value::as_object_mut)
+            .and_then(|prices| prices.get_mut("retail"))
+            .and_then(Value::as_object_mut)
+            .expect("retail price")
+            .insert(String::from("fee"), json!(3));
+
+        let products =
+            build_products("PH", "PHL", &[product(first), product(second)]).expect("catalogue");
+        let item = &products[0];
+        assert_eq!(item.variations.len(), 2);
+        assert_eq!(
+            item.variations[0].wholesale_rate,
+            invert_rate(Decimal::new(847, 4))
+        );
+        assert_eq!(
+            item.variations[0].retail_rate,
+            Some(invert_rate(Decimal::new(762, 4)))
+        );
+        assert_eq!(item.variations[0].retail_fee, Some(Decimal::from(3)));
+        assert_eq!(
+            item.variations[1].wholesale_rate,
+            invert_rate(Decimal::new(5, 2))
+        );
+        assert_eq!(
+            item.variations[1].retail_rate,
+            Some(invert_rate(Decimal::new(4, 2)))
+        );
+        assert_eq!(item.variations[1].retail_fee, Some(Decimal::from(12)));
+    }
+
+    #[test]
+    fn skips_unsupported_currency_and_unknown_subservice_products() {
+        let mut bad_currency = fixed_product(1, "Bad currency", 100);
+        bad_currency
+            .as_object_mut()
+            .expect("object")
+            .get_mut("destination")
+            .and_then(Value::as_object_mut)
+            .expect("destination")
+            .insert(String::from("unit"), json!("XYZ"));
+        let mut bad_subservice = fixed_product(2, "Bad subservice", 100);
+        bad_subservice
+            .as_object_mut()
+            .expect("object")
+            .get_mut("service")
+            .and_then(Value::as_object_mut)
+            .and_then(|service| service.get_mut("subservice"))
+            .and_then(Value::as_object_mut)
+            .expect("subservice")
+            .insert(String::from("name"), json!("Insurance"));
+        let products = build_products(
+            "PH",
+            "PHL",
+            &[
+                product(bad_currency),
+                product(bad_subservice),
+                product(fixed_product(67292, "Meralco KLoad 100 PHP", 100)),
+            ],
+        )
+        .expect("catalogue");
+        assert_eq!(products.len(), 1);
+        assert_eq!(products[0].variations.len(), 1);
+        assert_eq!(products[0].variations[0].variation_code, "67292");
     }
 
     #[test]

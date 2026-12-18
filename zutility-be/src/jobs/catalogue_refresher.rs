@@ -52,6 +52,15 @@ impl CatalogueRefresher {
                     continue;
                 }
             };
+            if products.is_empty() {
+                tracing::warn!(
+                    provider = PROVIDER_NAME,
+                    country_iso2,
+                    fetched = fetched.len(),
+                    "dtone catalogue returned no usable products, keeping stored rows"
+                );
+                continue;
+            }
 
             match db::upsert_dtone_catalogue_country(pool, &country_iso2, &products).await {
                 Ok(count) => {

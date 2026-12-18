@@ -4012,6 +4012,22 @@ impl ProductRow {
             retail_fee: self.retail_fee,
         }
     }
+
+    pub fn terms_for(
+        &self,
+        variation: Option<&ProductVariationRow>,
+    ) -> crate::domain::pricing::ProductTerms {
+        let mut terms = self.terms();
+        if let Some(variation) = variation
+            && let Some(rate) = variation.wholesale_rate
+        {
+            terms.wholesale_rate = rate;
+            terms.wholesale_fee = variation.wholesale_fee.unwrap_or(Decimal::ZERO);
+            terms.retail_rate = variation.retail_rate;
+            terms.retail_fee = variation.retail_fee;
+        }
+        terms
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -4022,6 +4038,10 @@ pub struct ProductVariationRow {
     pub variation_code: String,
     pub name: String,
     pub amount: Decimal,
+    pub wholesale_rate: Option<Decimal>,
+    pub wholesale_fee: Option<Decimal>,
+    pub retail_rate: Option<Decimal>,
+    pub retail_fee: Option<Decimal>,
     pub enabled: bool,
 }
 
@@ -4064,7 +4084,8 @@ pub async fn find_product_variation(
     variation_code: &str,
 ) -> Result<Option<ProductVariationRow>> {
     let row = sqlx::query(
-        "SELECT id, product_id, provider_product_id, variation_code, name, amount, enabled
+        "SELECT id, product_id, provider_product_id, variation_code, name, amount,
+                wholesale_rate, wholesale_fee, retail_rate, retail_fee, enabled
          FROM provider_product_variations
          WHERE product_id = $1 AND variation_code = $2",
     )
@@ -4081,6 +4102,10 @@ pub async fn find_product_variation(
             variation_code: row.try_get("variation_code")?,
             name: row.try_get("name")?,
             amount: row.try_get("amount")?,
+            wholesale_rate: row.try_get("wholesale_rate")?,
+            wholesale_fee: row.try_get("wholesale_fee")?,
+            retail_rate: row.try_get("retail_rate")?,
+            retail_fee: row.try_get("retail_fee")?,
             enabled: row.try_get("enabled")?,
         })
     })
@@ -4135,8 +4160,20 @@ pub async fn upsert_dtone_catalogue_country(
     country_iso2: &str,
     products: &[crate::integrations::dtone::catalogue::SyncedProduct],
 ) -> Result<usize> {
+    if products.is_empty() {
+        anyhow::bail!("refusing to sync an empty dtone catalogue for {country_iso2}");
+    }
     let synced_at = Utc::now();
     let mut tx = pool.begin().await?;
+
+    sqlx::query(
+        "UPDATE provider_products
+         SET slug = 'stale-' || id::text
+         WHERE provider = 'dtone' AND country_iso2 = $1",
+    )
+    .bind(country_iso2)
+    .execute(tx.as_mut())
+    .await?;
 
     for product in products {
         if product.country_iso2 != country_iso2 {
@@ -4226,12 +4263,17 @@ pub async fn upsert_dtone_catalogue_country(
         for variation in &product.variations {
             sqlx::query(
                 "INSERT INTO provider_product_variations (
-                    id, product_id, provider_product_id, variation_code, name, amount, enabled
-                 ) VALUES ($1, $2, $3, $4, $5, $6, true)
+                    id, product_id, provider_product_id, variation_code, name, amount,
+                    wholesale_rate, wholesale_fee, retail_rate, retail_fee, enabled
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, true)
                  ON CONFLICT (product_id, variation_code) DO UPDATE SET
                     provider_product_id = EXCLUDED.provider_product_id,
                     name = EXCLUDED.name,
-                    amount = EXCLUDED.amount",
+                    amount = EXCLUDED.amount,
+                    wholesale_rate = EXCLUDED.wholesale_rate,
+                    wholesale_fee = EXCLUDED.wholesale_fee,
+                    retail_rate = EXCLUDED.retail_rate,
+                    retail_fee = EXCLUDED.retail_fee",
             )
             .bind(variation.id)
             .bind(product.id)
@@ -4239,10 +4281,51 @@ pub async fn upsert_dtone_catalogue_country(
             .bind(&variation.variation_code)
             .bind(&variation.name)
             .bind(variation.amount)
+            .bind(variation.wholesale_rate)
+            .bind(variation.wholesale_fee)
+            .bind(variation.retail_rate)
+            .bind(variation.retail_fee)
+            .execute(tx.as_mut())
+            .await?;
+        }
+
+        let variation_codes: Vec<String> = product
+            .variations
+            .iter()
+            .map(|variation| variation.variation_code.clone())
+            .collect();
+        if variation_codes.is_empty() {
+            sqlx::query(
+                "UPDATE provider_product_variations
+                 SET enabled = false
+                 WHERE product_id = $1",
+            )
+            .bind(product.id)
+            .execute(tx.as_mut())
+            .await?;
+        } else {
+            sqlx::query(
+                "UPDATE provider_product_variations
+                 SET enabled = false
+                 WHERE product_id = $1 AND NOT (variation_code = ANY($2))",
+            )
+            .bind(product.id)
+            .bind(&variation_codes)
             .execute(tx.as_mut())
             .await?;
         }
     }
+
+    let product_ids: Vec<Uuid> = products.iter().map(|product| product.id).collect();
+    sqlx::query(
+        "UPDATE provider_products
+         SET enabled = false
+         WHERE provider = 'dtone' AND country_iso2 = $1 AND NOT (id = ANY($2))",
+    )
+    .bind(country_iso2)
+    .bind(&product_ids)
+    .execute(tx.as_mut())
+    .await?;
 
     tx.commit().await?;
     Ok(products.len())
