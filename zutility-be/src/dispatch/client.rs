@@ -420,6 +420,22 @@ impl DispatchClient {
         .await
     }
 
+    pub async fn inference_chat(
+        &self,
+        request: &crate::integrations::inference::InferenceChatRequest,
+    ) -> Result<crate::integrations::inference::InferenceChatResponse, ProviderError> {
+        self.request(
+            DispatchRequest::InferenceChat {
+                request: request.clone(),
+            },
+            |response| match response {
+                DispatchResponse::InferenceChat(result) => Some(result),
+                _ => None,
+            },
+        )
+        .await
+    }
+
     async fn request<T>(
         &self,
         request: DispatchRequest,

@@ -70,6 +70,9 @@ pub enum DispatchRequest {
     SealedReveal {
         request: crate::dispatch::sealed::SealedRevealRelay,
     },
+    InferenceChat {
+        request: crate::integrations::inference::InferenceChatRequest,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,6 +95,7 @@ pub enum DispatchResponse {
     SealedValidate(crate::dispatch::sealed::SealedValidateResult),
     SealedPurchase(crate::dispatch::sealed::SealedPurchaseResult),
     SealedReveal(crate::dispatch::sealed::SealedRevealResult),
+    InferenceChat(crate::integrations::inference::InferenceChatResponse),
     Error(ProviderErrorPayload),
 }
 

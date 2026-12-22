@@ -3,7 +3,7 @@ use serde_json::Value;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-pub const CATEGORY_ORDER: [&str; 11] = [
+pub const CATEGORY_ORDER: [&str; 12] = [
     "airtime",
     "data",
     "television",
@@ -13,6 +13,7 @@ pub const CATEGORY_ORDER: [&str; 11] = [
     "internet",
     "landline",
     "voip",
+    "ai",
     "education",
     "school",
 ];

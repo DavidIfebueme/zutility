@@ -108,6 +108,7 @@ pub struct HttpState {
     pub frontend_url: Option<String>,
     pub cookie_domain: Option<String>,
     pub admin_secret: Option<secrecy::SecretString>,
+    pub inference_key_pepper: Option<secrecy::SecretString>,
 }
 
 impl HttpState {
@@ -149,6 +150,7 @@ impl HttpState {
             frontend_url: None,
             cookie_domain: None,
             admin_secret: None,
+            inference_key_pepper: None,
         }
     }
 
@@ -209,6 +211,7 @@ impl HttpState {
         self.admin_secret = config.admin_secret.clone();
         self.frontend_url = config.frontend_url.clone();
         self.cookie_domain = config.cookie_domain.clone();
+        self.inference_key_pepper = config.inference_key_pepper.clone();
 
         self
     }
@@ -363,12 +366,14 @@ pub async fn create_order(
 
     let priced = pricing::price(&terms, settlement).map_err(pricing_error)?;
 
-    crate::http::float_guard::ensure_provider_float(
-        &state,
-        &resolved.product.provider,
-        priced.cost_amount,
-    )
-    .await?;
+    if resolved.product.provider != "inference" {
+        crate::http::float_guard::ensure_provider_float(
+            &state,
+            &resolved.product.provider,
+            priced.cost_amount,
+        )
+        .await?;
+    }
 
     let access_token_hash =
         auth::hash_order_token(&state.order_token_hmac_secret, &generate_token(48))
@@ -1801,6 +1806,7 @@ fn validate_create_order_payload(payload: &CreateOrderRequest) -> Result<(), Api
             | "internet"
             | "landline"
             | "voip"
+            | "ai_credit"
     ) {
         return Err(ApiError::bad_request("unsupported utility_type"));
     }
@@ -2643,6 +2649,7 @@ pub(crate) fn slug_to_utility_type(slug: &str) -> String {
         "waec-registration" | "waec-result-checker" => String::from("waec"),
         "jamb" => String::from("jamb"),
         "school-fees" => String::from("school_fees"),
+        "ai-credits" => String::from("ai_credit"),
         _ => String::new(),
     }
 }

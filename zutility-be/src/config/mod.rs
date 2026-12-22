@@ -96,6 +96,10 @@ fn default_secrets_retention_days() -> u32 {
     30
 }
 
+fn default_openrouter_timeout_seconds() -> u64 {
+    60
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct AppConfig {
     pub app_env: AppEnv,
@@ -134,6 +138,14 @@ pub struct AppConfig {
     pub dtone_callback_pass: Option<SecretString>,
     #[serde(default)]
     pub dtone_callback_ips: Option<String>,
+    #[serde(default)]
+    pub inference_key_pepper: Option<SecretString>,
+    #[serde(default)]
+    pub openrouter_api_key: Option<SecretString>,
+    #[serde(default)]
+    pub openrouter_base_url: Option<String>,
+    #[serde(default = "default_openrouter_timeout_seconds")]
+    pub openrouter_timeout_seconds: u64,
     #[serde(default = "default_catalogue_max_age_minutes")]
     pub catalogue_max_age_minutes: u32,
     #[serde(default = "default_catalogue_refresh_seconds")]
@@ -378,6 +390,25 @@ impl AppConfig {
                     "DTONE_CALLBACK_USER and DTONE_CALLBACK_PASS are required when DTONE_API_KEY is set"
                 );
             }
+        }
+
+        if let Some(ref v) = self.inference_key_pepper
+            && v.expose_secret().trim().is_empty()
+        {
+            self.inference_key_pepper = None;
+        }
+        if let Some(ref v) = self.openrouter_api_key
+            && v.expose_secret().trim().is_empty()
+        {
+            self.openrouter_api_key = None;
+        }
+        if let Some(ref v) = self.openrouter_base_url
+            && v.trim().is_empty()
+        {
+            self.openrouter_base_url = None;
+        }
+        if self.openrouter_timeout_seconds == 0 {
+            anyhow::bail!("OPENROUTER_TIMEOUT_SECONDS must be greater than 0");
         }
         if self.catalogue_max_age_minutes == 0 {
             anyhow::bail!("CATALOGUE_MAX_AGE_MINUTES must be greater than 0");

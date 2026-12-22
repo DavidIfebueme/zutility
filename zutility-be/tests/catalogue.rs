@@ -140,7 +140,7 @@ async fn seeded_product_ids_are_deterministic_uuid_v5() {
         .fetch_all(&pool)
         .await
         .expect("read seeded products");
-    assert_eq!(rows.len(), 28);
+    assert_eq!(rows.len(), 29);
 
     for row in rows {
         let id: uuid::Uuid = sqlx::Row::try_get(&row, "id").expect("id");
@@ -240,7 +240,7 @@ async fn disabled_country_with_enabled_products_returns_nothing() {
             .fetch_one(&pool)
             .await
             .expect("count enabled products");
-    assert_eq!(enabled_products, 28);
+    assert_eq!(enabled_products, 29);
 
     let app = http::router_with_pool(Some(pool.clone()));
     let (status, body) = get_json(&app, "/api/v1/catalogue").await;

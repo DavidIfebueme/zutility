@@ -1,6 +1,8 @@
 pub mod dtone;
 pub mod email;
+pub mod inference;
 pub mod inlomax;
+pub mod openrouter;
 pub mod provider_dispatcher;
 pub mod rates;
 pub mod remita;

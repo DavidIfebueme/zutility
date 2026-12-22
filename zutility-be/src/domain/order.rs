@@ -73,6 +73,7 @@ impl OrderStatus {
                 | (Self::PaymentDetected, Self::FlaggedForReview)
                 | (Self::PaymentConfirmed, Self::AwaitingClaim)
                 | (Self::PaymentConfirmed, Self::UtilityDispatching)
+                | (Self::PaymentConfirmed, Self::Completed)
                 | (Self::AwaitingClaim, Self::PaymentConfirmed)
                 | (Self::AwaitingClaim, Self::FlaggedForReview)
                 | (Self::UtilityDispatching, Self::Completed)
