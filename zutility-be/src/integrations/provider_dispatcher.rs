@@ -6,7 +6,9 @@ use rust_decimal::Decimal;
 use crate::config::AppConfig;
 use crate::integrations::{
     dtone::DtoneClient,
+    inference::{InferenceChatRequest, InferenceChatResponse},
     inlomax::InlomaxClient,
+    openrouter::OpenRouterClient,
     remita::RemitaClient,
     remita_collections::RemitaCollectionsClient,
     utility_provider::{
@@ -161,6 +163,7 @@ pub struct ProviderDispatcher {
     clients: ProviderClients,
     metrics: Option<Arc<MetricsRegistry>>,
     sealed: Option<Arc<crate::dispatch::gateway::SealedGateway>>,
+    openrouter: Option<Arc<OpenRouterClient>>,
 }
 
 impl ProviderDispatcher {
@@ -175,6 +178,7 @@ impl ProviderDispatcher {
             clients: ProviderClients::new(vtpass, remita, remita_collections, inlomax, dtone),
             metrics: None,
             sealed: None,
+            openrouter: None,
         }
     }
 
@@ -188,12 +192,37 @@ impl ProviderDispatcher {
                 ));
             }
         };
+        let openrouter = OpenRouterClient::from_config(config)
+            .map_err(|error| ProviderError::new(ProviderErrorKind::Outage, error.to_string()))?
+            .map(Arc::new);
 
         Ok(Self {
             clients: ProviderClients::from_config(config)?,
             metrics: None,
             sealed,
+            openrouter,
         })
+    }
+
+    pub fn with_openrouter(mut self, client: OpenRouterClient) -> Self {
+        self.openrouter = Some(Arc::new(client));
+        self
+    }
+
+    pub fn openrouter(&self) -> Option<Arc<OpenRouterClient>> {
+        self.openrouter.clone()
+    }
+
+    pub async fn inference_chat(
+        &self,
+        request: &InferenceChatRequest,
+    ) -> Result<InferenceChatResponse, ProviderError> {
+        let Some(client) = self.openrouter.as_ref() else {
+            return Err(ProviderError::outage(
+                "inference upstream is not configured",
+            ));
+        };
+        client.chat(request).await
     }
 
     pub fn with_metrics(mut self, metrics: Arc<MetricsRegistry>) -> Self {
@@ -221,12 +250,15 @@ impl ProviderDispatcher {
     pub fn provider_name_is_known(provider: &str) -> bool {
         matches!(
             provider,
-            "inlomax" | "vtpass" | "remita" | "remita_collections" | "dtone"
+            "inlomax" | "vtpass" | "remita" | "remita_collections" | "dtone" | "inference"
         )
     }
 
     pub fn is_configured(&self, provider: &str) -> bool {
-        self.clients.is_configured(provider)
+        match provider {
+            "inference" => self.openrouter.is_some(),
+            other => self.clients.is_configured(other),
+        }
     }
 
     pub fn provider_for_name(
@@ -252,7 +284,11 @@ impl ProviderDispatcher {
     }
 
     pub fn configured_providers(&self) -> Vec<String> {
-        self.clients.configured_providers()
+        let mut providers = self.clients.configured_providers();
+        if self.openrouter.is_some() {
+            providers.push(String::from("inference"));
+        }
+        providers
     }
 
     pub async fn render_provider_metrics(&self) -> String {

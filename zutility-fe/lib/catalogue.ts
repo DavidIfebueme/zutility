@@ -16,6 +16,7 @@ export const CATEGORY_ORDER = [
   'internet',
   'landline',
   'voip',
+  'ai',
   'education',
   'school',
 ] as const
@@ -32,6 +33,7 @@ export const CATEGORY_LABELS: Record<string, string> = {
   internet: 'Internet',
   landline: 'Landline',
   voip: 'VoIP',
+  ai: 'AI',
 }
 
 const CATEGORY_UTILITY_TYPE: Record<string, string> = {
@@ -46,6 +48,7 @@ const CATEGORY_UTILITY_TYPE: Record<string, string> = {
   internet: 'internet',
   landline: 'landline',
   voip: 'voip',
+  ai: 'ai_credit',
 }
 
 export function categoryLabel(category: string): string {

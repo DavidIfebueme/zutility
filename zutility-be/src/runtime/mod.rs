@@ -273,6 +273,10 @@ fn start_order_orchestrator(state: HttpState, pool: PgPool) {
                 }
             }
 
+            if let Err(error) = db::inference::expire_inference_grants(&pool).await {
+                tracing::warn!(error = %error, "inference credit expiry failed");
+            }
+
             if let Err(error) = expire_claim_windows(&state).await {
                 tracing::warn!(error = %error, "gift claim window expiry failed");
             }
@@ -968,6 +972,46 @@ async fn dispatch_utility(
     pool: &PgPool,
     order: &db::OrderRow,
 ) -> Result<()> {
+    if order.fulfilment_kind.as_deref() == Some("api_credit") {
+        match db::inference::complete_inference_credit_order(pool, order.id).await? {
+            Some(credits) => {
+                state
+                    .observability
+                    .metrics()
+                    .record_state_transition("payment_confirmed", "completed");
+                let _ = state
+                    .ws_hub
+                    .broadcast_event(
+                        order.id,
+                        &WsOrderEvent::Completed {
+                            delivery_token: None,
+                            reference: order.id.to_string(),
+                        },
+                    )
+                    .await;
+                notify_order(
+                    pool,
+                    order,
+                    "order_completed",
+                    "Order Completed",
+                    &format!("{credits} micro-USD of AI inference credit is ready."),
+                    serde_json::json!({
+                        "utility_slug": order.utility_slug,
+                        "credit_micros": credits,
+                    }),
+                )
+                .await;
+            }
+            None => {
+                tracing::warn!(
+                    order_id = %order.id,
+                    "api credit order could not be completed or was already settled"
+                );
+            }
+        }
+        return Ok(());
+    }
+
     let (product, variation) = load_order_product(pool, order).await?;
 
     let provider_name = match &product {

@@ -10,6 +10,8 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+pub mod inference;
+
 fn safe_query(sql: &str) -> sqlx::query::Query<'static, Postgres, sqlx::postgres::PgArguments> {
     sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
 }
@@ -4038,6 +4040,7 @@ pub struct ProductVariationRow {
     pub variation_code: String,
     pub name: String,
     pub amount: Decimal,
+    pub credit_micros: Option<i64>,
     pub wholesale_rate: Option<Decimal>,
     pub wholesale_fee: Option<Decimal>,
     pub retail_rate: Option<Decimal>,
@@ -4085,7 +4088,7 @@ pub async fn find_product_variation(
 ) -> Result<Option<ProductVariationRow>> {
     let row = sqlx::query(
         "SELECT id, product_id, provider_product_id, variation_code, name, amount,
-                wholesale_rate, wholesale_fee, retail_rate, retail_fee, enabled
+                credit_micros, wholesale_rate, wholesale_fee, retail_rate, retail_fee, enabled
          FROM provider_product_variations
          WHERE product_id = $1 AND variation_code = $2",
     )
@@ -4102,6 +4105,7 @@ pub async fn find_product_variation(
             variation_code: row.try_get("variation_code")?,
             name: row.try_get("name")?,
             amount: row.try_get("amount")?,
+            credit_micros: row.try_get("credit_micros")?,
             wholesale_rate: row.try_get("wholesale_rate")?,
             wholesale_fee: row.try_get("wholesale_fee")?,
             retail_rate: row.try_get("retail_rate")?,

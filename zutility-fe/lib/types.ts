@@ -259,7 +259,7 @@ export interface CatalogueProduct {
   amount_max: string | null
   amount_increment: string | null
   currency: string
-  fulfilment_kind: 'pin' | 'payment'
+  fulfilment_kind: 'pin' | 'payment' | 'api_credit'
   operator_id: string | null
   operator_name: string | null
   required_fields: CatalogueRequiredFields
@@ -283,4 +283,36 @@ export interface CatalogueCountry {
 
 export interface CatalogueResponse {
   countries: CatalogueCountry[]
+}
+
+export interface InferenceKeySummary {
+  id: string
+  label: string
+  prefix: string
+  status: string
+  created_at: string
+  last_used_at: string | null
+  revoked_at: string | null
+}
+
+export interface InferenceAccountResponse {
+  available_micros: number
+  reserved_micros: number
+  available_usd: string
+  active_grants: number
+  next_expiry: string | null
+  keys: InferenceKeySummary[]
+}
+
+export interface CreateInferenceKeyResponse {
+  id: string
+  label: string
+  prefix: string
+  key: string
+  status: string
+  created_at: string
+}
+
+export interface RevokeInferenceKeyResponse {
+  revoked: boolean
 }

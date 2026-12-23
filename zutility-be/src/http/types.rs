@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::domain::gift::GiftStatus;
 use crate::domain::money::{CurrencyCode, Money};
 use crate::domain::order::OrderStatus;
+use crate::integrations::inference::InferenceRole;
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct MoneyDto {
@@ -492,4 +493,149 @@ pub struct GiftSummary {
 pub struct RotateGiftCodeResponse {
     pub gift_code: String,
     pub gift_url: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+pub struct CreateInferenceKeyRequest {
+    #[serde(default)]
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct InferenceKeySummary {
+    pub id: Uuid,
+    pub label: String,
+    pub prefix: String,
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+    pub last_used_at: Option<DateTime<Utc>>,
+    pub revoked_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct CreateInferenceKeyResponse {
+    pub id: Uuid,
+    pub label: String,
+    pub prefix: String,
+    pub key: String,
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct InferenceKeysResponse {
+    pub keys: Vec<InferenceKeySummary>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct RevokeInferenceKeyResponse {
+    pub revoked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct InferenceAccountResponse {
+    pub available_micros: i64,
+    pub reserved_micros: i64,
+    pub available_usd: String,
+    pub active_grants: i64,
+    pub next_expiry: Option<DateTime<Utc>>,
+    pub keys: Vec<InferenceKeySummary>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+pub struct InferenceUsageQuery {
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct InferenceUsageItem {
+    pub id: Uuid,
+    pub model_slug: String,
+    pub status: String,
+    pub reserved_micros: i64,
+    pub charged_micros: Option<i64>,
+    pub provider_cost_micros: Option<i64>,
+    pub prompt_tokens: Option<i32>,
+    pub completion_tokens: Option<i32>,
+    pub provider_outcome: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub settled_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct InferenceUsageResponse {
+    pub usage: Vec<InferenceUsageItem>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InferenceApiMessage {
+    pub role: InferenceRole,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InferenceChatApiRequest {
+    pub model: String,
+    pub messages: Vec<InferenceApiMessage>,
+    pub max_tokens: Option<u32>,
+    #[schema(value_type = Option<String>)]
+    pub temperature: Option<Decimal>,
+    pub stream: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct InferenceAssistantMessage {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct InferenceChoice {
+    pub index: u8,
+    pub message: InferenceAssistantMessage,
+    pub finish_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct InferenceUsage {
+    pub prompt_tokens: u32,
+    pub completion_tokens: u32,
+    pub total_tokens: u32,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct InferenceZutilityMeta {
+    pub request_id: Uuid,
+    pub model_slug: String,
+    pub charged_micros: i64,
+    pub remaining_micros: i64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct InferenceChatCompletionResponse {
+    pub id: String,
+    pub object: String,
+    pub created: i64,
+    pub model: String,
+    pub choices: Vec<InferenceChoice>,
+    pub usage: InferenceUsage,
+    pub zutility: InferenceZutilityMeta,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct InferenceModelItem {
+    pub slug: String,
+    pub display_name: String,
+    pub context_window: i32,
+    pub max_output_tokens: i32,
+    pub input_micro_usd_per_mtok: i64,
+    pub cached_input_micro_usd_per_mtok: Option<i64>,
+    pub output_micro_usd_per_mtok: i64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct InferenceModelsResponse {
+    pub models: Vec<InferenceModelItem>,
 }

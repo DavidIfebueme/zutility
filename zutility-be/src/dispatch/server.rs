@@ -220,6 +220,12 @@ async fn respond(request: DispatchRequest, dispatcher: &ProviderDispatcher) -> D
             },
             None => DispatchResponse::Error(missing_sealed().into()),
         },
+        DispatchRequest::InferenceChat { request } => {
+            match dispatcher.inference_chat(&request).await {
+                Ok(result) => DispatchResponse::InferenceChat(result),
+                Err(error) => DispatchResponse::Error(error.into()),
+            }
+        }
     }
 }
 

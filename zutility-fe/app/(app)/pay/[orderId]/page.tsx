@@ -83,6 +83,13 @@ function getCompletionInfo(
         tokenLabel: "Payment reference",
         showsToken,
       }
+    case "ai_credit":
+      return {
+        title: "AI credits added",
+        description: "Open Settings, AI access to create an API key and use the inference endpoint.",
+        tokenLabel: "Reference",
+        showsToken: false,
+      }
     default:
       return {
         title: "Order delivered",

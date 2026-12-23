@@ -3,7 +3,7 @@ use axum::{
     Router,
     extract::DefaultBodyLimit,
     middleware,
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use sqlx::PgPool;
 use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
@@ -22,6 +22,7 @@ pub mod error;
 pub mod float_guard;
 pub mod gift_handlers;
 pub mod handlers;
+pub mod inference_handlers;
 pub mod mw;
 pub mod notification_handlers;
 pub mod rate_limit;
@@ -44,6 +45,10 @@ use handlers::{
     get_current_rate, get_order, health_live, health_ready, list_utility_variations, metrics,
     reveal_order, stream_order, validate_sealed_dispatch, validate_utility_reference,
     webhook_dtone, webhook_inlomax, webhook_vtpass,
+};
+use inference_handlers::{
+    create_inference_chat_completion, create_inference_key, get_inference_account,
+    list_inference_api_models, list_inference_keys, list_inference_usage, revoke_inference_key,
 };
 use notification_handlers::{
     get_unread_count, list_notifications, mark_all_notifications_read, mark_notification_read,
@@ -184,6 +189,16 @@ fn build_router_with_state_and_limits(state: HttpState, enable_rate_limits: bool
         )
         .route("/api/v1/gifts/{code}", get(get_gift))
         .route("/api/v1/gifts/{code}/claim", post(claim_gift))
+        .route(
+            "/api/v1/inference/v1/chat/completions",
+            post(create_inference_chat_completion).layer(DefaultBodyLimit::max(
+                crate::domain::inference::MAX_REQUEST_BYTES,
+            )),
+        )
+        .route(
+            "/api/v1/inference/v1/models",
+            get(list_inference_api_models),
+        )
         .route("/ops/openapi.json", get(openapi_json))
         .route("/ops/docs", get(docs_ui))
         .route("/api/v1/support", post(support_contact))
@@ -205,6 +220,16 @@ fn build_router_with_state_and_limits(state: HttpState, enable_rate_limits: bool
             "/api/v1/utilities/{slug}/validate",
             post(validate_utility_reference),
         )
+        .route(
+            "/api/v1/inference/keys",
+            post(create_inference_key).get(list_inference_keys),
+        )
+        .route(
+            "/api/v1/inference/keys/{key_id}",
+            delete(revoke_inference_key),
+        )
+        .route("/api/v1/inference/account", get(get_inference_account))
+        .route("/api/v1/inference/usage", get(list_inference_usage))
         .route("/api/v1/orders/{order_id}", get(get_order))
         .route("/api/v1/orders/{order_id}/stream", get(stream_order))
         .route("/api/v1/orders/{order_id}/cancel", post(cancel_order))
@@ -277,6 +302,7 @@ fn build_router_with_state_and_limits(state: HttpState, enable_rate_limits: bool
         .allow_headers([
             axum::http::header::CONTENT_TYPE,
             axum::http::header::ACCEPT,
+            axum::http::header::AUTHORIZATION,
             HeaderName::from_static("x-csrf-token"),
             HeaderName::from_static("x-request-id"),
         ])
@@ -352,6 +378,12 @@ pub fn router_with_pool(pool: Option<PgPool>) -> Router {
         dtone_callback_user: None,
         dtone_callback_pass: None,
         dtone_callback_ips: None,
+        inference_key_pepper: Some(secrecy::SecretString::from(String::from(
+            "dev_inference_key_pepper",
+        ))),
+        openrouter_api_key: None,
+        openrouter_base_url: None,
+        openrouter_timeout_seconds: 60,
         catalogue_max_age_minutes: 1440,
         catalogue_refresh_seconds: 3600,
         dispatch_socket: format!("/tmp/zutility-dispatch-{}.sock", std::process::id()),

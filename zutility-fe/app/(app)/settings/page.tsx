@@ -5,12 +5,13 @@ import { useRouter } from "next/navigation"
 import { useForm, type FieldErrors } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import * as z from "zod"
-import { Check, Globe, Loader2, Lock, TriangleAlert, User } from "lucide-react"
+import { Check, Copy, Globe, KeyRound, Loader2, Lock, Sparkles, TriangleAlert, User } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
 import { useAuthStore } from "@/store/auth"
-import { apiPost } from "@/lib/api"
+import { apiDelete, apiGet, apiPost, getApiBaseUrl } from "@/lib/api"
+import type { CreateInferenceKeyResponse, InferenceAccountResponse } from "@/lib/types"
 import { CURRENCIES, persistDisplayCurrency, type CurrencyCode } from "@/lib/currency"
 import { ThemePicker } from "@/components/theme-provider"
 import { cn } from "@/lib/utils"
@@ -57,6 +58,7 @@ const SECTIONS = [
   { id: "profile", label: "Profile", icon: User },
   { id: "security", label: "Security", icon: Lock },
   { id: "preferences", label: "Preferences", icon: Globe },
+  { id: "ai", label: "AI access", icon: Sparkles },
   { id: "danger", label: "Danger zone", icon: TriangleAlert },
 ] as const
 
@@ -75,6 +77,11 @@ export default function SettingsPage() {
   const [deleteConfirmOpen, setDeleteConfirmOpen] = React.useState(false)
   const [resendLoading, setResendLoading] = React.useState(false)
   const [currencySaving, setCurrencySaving] = React.useState<CurrencyCode | null>(null)
+  const [aiAccount, setAiAccount] = React.useState<InferenceAccountResponse | null>(null)
+  const [aiLoading, setAiLoading] = React.useState(false)
+  const [aiKeyLoading, setAiKeyLoading] = React.useState(false)
+  const [aiLabel, setAiLabel] = React.useState("")
+  const [aiNewKey, setAiNewKey] = React.useState<CreateInferenceKeyResponse | null>(null)
 
   const profileForm = useForm<ProfileFormValues>({
     resolver: zodResolver(profileSchema),
@@ -102,6 +109,78 @@ export default function SettingsPage() {
       profileForm.reset({ display_name: user.display_name || "" })
     }
   }, [user, profileForm])
+
+  const loadAiAccount = React.useCallback(async () => {
+    if (!user) return
+    setAiLoading(true)
+    try {
+      setAiAccount(await apiGet<InferenceAccountResponse>("/api/v1/inference/account"))
+    } catch {
+      setAiAccount(null)
+    } finally {
+      setAiLoading(false)
+    }
+  }, [user])
+
+  React.useEffect(() => {
+    if (!user) return
+    let cancelled = false
+    apiGet<InferenceAccountResponse>("/api/v1/inference/account")
+      .then((account) => {
+        if (!cancelled) setAiAccount(account)
+      })
+      .catch(() => {
+        if (!cancelled) setAiAccount(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [user])
+
+  const hasAiAccess =
+    aiAccount !== null && (aiAccount.active_grants > 0 || aiAccount.keys.length > 0)
+  const activeAiKey = aiAccount?.keys.find((key) => key.status === "active") ?? null
+
+  const onCreateAiKey = async () => {
+    setAiKeyLoading(true)
+    try {
+      const created = await apiPost<CreateInferenceKeyResponse>("/api/v1/inference/keys", {
+        label: aiLabel.trim(),
+      })
+      setAiNewKey(created)
+      setAiLabel("")
+      await loadAiAccount()
+      toast.success("API key created")
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to create API key")
+    } finally {
+      setAiKeyLoading(false)
+    }
+  }
+
+  const onRevokeAiKey = async (keyId: string) => {
+    setAiKeyLoading(true)
+    try {
+      await apiDelete(`/api/v1/inference/keys/${keyId}`)
+      setAiNewKey(null)
+      await loadAiAccount()
+      toast.success("API key revoked")
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to revoke API key")
+    } finally {
+      setAiKeyLoading(false)
+    }
+  }
+
+  const onCopyAiKey = async () => {
+    if (!aiNewKey) return
+    try {
+      await navigator.clipboard.writeText(aiNewKey.key)
+      toast.success("API key copied")
+    } catch {
+      toast.error("Could not copy the key")
+    }
+  }
 
   const focusProfileError = (errors: FieldErrors<ProfileFormValues>) => {
     if (errors.display_name) focusField("profile-display-name")
@@ -231,7 +310,7 @@ export default function SettingsPage() {
           aria-label="Settings sections"
           className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1 lg:mx-0 lg:flex-col lg:overflow-visible lg:px-0 lg:pb-0"
         >
-          {SECTIONS.map((item) => {
+          {SECTIONS.filter((item) => item.id !== "ai" || hasAiAccess).map((item) => {
             const isActive = section === item.id
             return (
               <button
@@ -469,6 +548,113 @@ export default function SettingsPage() {
                   Saved to your account. The server converts every bill amount at its live rate, and
                   falls back to naira when a rate is unavailable.
                 </p>
+              </div>
+            </section>
+          )}
+
+          {section === "ai" && (
+            <section className="rounded-lg border border-line bg-cream">
+              <div className="border-b border-line px-5 py-3">
+                <h2 className="text-lg text-ink">AI access</h2>
+                <p className="mt-0.5 text-[12px] text-muted">
+                  Prepaid inference credits and API keys for the zutility inference API.
+                </p>
+              </div>
+              <div className="space-y-5 p-5">
+                <div className="flex flex-wrap items-baseline justify-between gap-3">
+                  <div>
+                    <p className="text-[13px] font-medium text-ink-2">Available credit</p>
+                    <p className="mt-1 text-[12px] text-muted">
+                      {aiAccount?.available_usd ?? "0.000000"} USD
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    loading={aiLoading}
+                    onClick={() => void loadAiAccount()}
+                  >
+                    Refresh
+                  </Button>
+                </div>
+
+                <p className="rounded-md border border-line bg-paper-2/50 px-3 py-2 text-[12px] leading-relaxed text-muted">
+                  API base URL: <code className="text-ink-2">{getApiBaseUrl()}/api/v1/inference/v1</code>
+                </p>
+
+                {aiNewKey && (
+                  <div className="rounded-md border border-gold/50 bg-paper-2/60 p-4">
+                    <div className="flex items-start gap-2">
+                      <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-gold-deep" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[13px] font-medium text-ink">
+                          Copy this key now. It will not be shown again.
+                        </p>
+                        <code className="mt-2 block break-all rounded border border-line bg-cream px-2.5 py-2 text-[12px] text-ink-2">
+                          {aiNewKey.key}
+                        </code>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          className="mt-3"
+                          onClick={() => void onCopyAiKey()}
+                        >
+                          <Copy className="h-4 w-4" />
+                          Copy key
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {activeAiKey ? (
+                  <div className="space-y-3 border-t border-line pt-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p className="text-[13px] font-medium text-ink-2">Active API key</p>
+                        <p className="mt-1 text-[12px] text-muted">
+                          {activeAiKey.label || "Unnamed key"} · prefix{" "}
+                          <span className="num">{activeAiKey.prefix}</span>
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        loading={aiKeyLoading}
+                        onClick={() => void onRevokeAiKey(activeAiKey.id)}
+                      >
+                        Revoke key
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3 border-t border-line pt-5">
+                    <label htmlFor="ai-key-label" className="text-[13px] font-medium text-ink-2">
+                      Create an API key
+                    </label>
+                    <div className="flex max-w-md flex-wrap items-end gap-2">
+                      <Input
+                        id="ai-key-label"
+                        value={aiLabel}
+                        onChange={(event) => setAiLabel(event.target.value)}
+                        placeholder="Laptop or agent"
+                        maxLength={64}
+                        className="min-w-[200px] flex-1"
+                      />
+                      <Button
+                        type="button"
+                        loading={aiKeyLoading}
+                        disabled={!user.email_verified}
+                        onClick={() => void onCreateAiKey()}
+                      >
+                        Create key
+                      </Button>
+                    </div>
+                    {!user.email_verified && (
+                      <p className="text-[12px] text-rust">Verify your email before creating a key.</p>
+                    )}
+                  </div>
+                )}
               </div>
             </section>
           )}

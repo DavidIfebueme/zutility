@@ -279,3 +279,13 @@ export async function apiPostRaw(path: string, body: unknown): Promise<Response>
     body: JSON.stringify(body),
   })
 }
+
+export async function apiDelete<T>(path: string): Promise<T> {
+  const doRequest = () => fetch(`${apiBase}${path}`, {
+    method: 'DELETE',
+    headers: getAuthHeaders({ csrf: true }),
+    credentials: 'include',
+  })
+  const response = await doRequest()
+  return handleResponse<T>(response, doRequest)
+}

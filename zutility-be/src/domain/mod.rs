@@ -1,5 +1,6 @@
 pub mod catalogue;
 pub mod gift;
+pub mod inference;
 pub mod money;
 pub mod order;
 pub mod phone;

@@ -46,6 +46,8 @@ impl RateRefresher {
         )
         .await?;
 
+        db::inference::refresh_inference_rates(pool, refreshed.snapshot.usd_ngn).await?;
+
         {
             let mut cache = self.cache.write().await;
             *cache = refreshed.current;

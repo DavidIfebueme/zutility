@@ -18,6 +18,7 @@ import {
   Search,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   Tv,
   Wifi,
   Zap,
@@ -89,6 +90,7 @@ const CATEGORY_ICONS: Record<string, LucideIcon> = {
   internet: Globe,
   landline: Phone,
   voip: PhoneCall,
+  ai: Sparkles,
   education: GraduationCap,
   school: School,
 }
